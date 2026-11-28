@@ -47,6 +47,11 @@ class CollectorTests(unittest.TestCase):
   self.assertIn('rows.length<=seats',html)
   self.assertIn('"council:10002:08":44384',html)
   self.assertIn('"council:10002:11":2504',html)
+  electorate=json.loads(html.split('const verifiedElectorate2026=',1)[1].splitlines()[0].removesuffix(';'))
+  self.assertEqual(len(electorate),19)
+  self.assertEqual(electorate['township:10009:10009030'],58400)
+  self.assertEqual(electorate['council:10014:10'],5319)
+  self.assertEqual(electorate['council:10005:02'],31534)
   self.assertIn('d.rows[r.id]*seats*10>=n',html)
   self.assertIn('待核最低得票门槛',html)
  def test_four_election_history_aggregates(self):

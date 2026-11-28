@@ -745,7 +745,11 @@ function localRace(g,s){
 // https://web.cec.gov.tw/ilec/article/66249
 // https://web.cec.gov.tw/api/file/c7f00e2f-55cd-4cfa-8a8b-1d655f0f73d5.pdf
 // District IDs match the roster's announced boundaries; Article 70 threshold uses electorate, not valid votes.
-const verifiedElectorate2026={"council:10002:08":44384,"council:10002:11":2504};
+// Pingtung official district and township tables: https://web.cec.gov.tw/api/file/440b85a5-5a2a-4b7a-901a-5af4b8a8c9c9.pdf ; https://web.cec.gov.tw/api/file/66714ac2-5e9c-4209-82bb-9baef274dc00.pdf
+// Taitung announcement 2026-11-23, p.2-3: https://web.cec.gov.tw/api/file/6f76e5b8-bb0c-4b6b-9e1e-2867ebf8865d.pdf (district 04 and 10 cross-checked from township category subtotals).
+// Yunlin official attachment p.3: https://web.cec.gov.tw/api/file/3bc2b46e-4306-4338-a01c-1407872608c0.pdf
+// Miaoli official final tables: https://web.cec.gov.tw/api/file/38bf82b5-8de9-4cbc-86ae-cc71417f3300.pdf ; https://web.cec.gov.tw/api/file/f739436d-ec23-473f-aeaf-48375e77c175.pdf
+const verifiedElectorate2026={"council:10002:08":44384,"council:10002:11":2504,"council:10013:08":4491,"township:10013:10013080":18548,"township:10013:10013210":15218,"township:10013:10013270":2746,"township:10013:10013280":5550,"council:10014:04":14006,"council:10014:10":5319,"township:10014:10014030":6593,"township:10014:10014050":6238,"township:10014:10014090":9177,"township:10009:10009030":58400,"township:10009:10009050":22921,"township:10009:10009120":20974,"council:10005:02":31534,"township:10005:10005060":28848,"township:10005:10005090":26058,"township:10005:10005170":3583};
 const completeCount=(d,rows)=>!!d&&!d.partial&&Number.isInteger(d.total)&&d.total>0&&d.sent===d.total&&rows.length>0&&rows.every(x=>Number.isInteger(d.rows?.[x.id])&&d.rows[x.id]>=0);
 const confirmedOfficialMark=(d,rows,r)=>completeCount(d,rows)&&d.marks_available===true&&rows.some(x=>x.id===r.id)?d.marks?.[r.id]||'':'';
 // Compute results only from complete CEC counts. Never use a media call or an unfinished quota pool.
@@ -754,7 +758,7 @@ function completedCountMarks(groupMap,cec,allocate,electorate=verifiedElectorate
  for(const [g,rows] of Object.entries(groupMap)){
   if(!rows.length)continue;
   const d=cec.data?.[g],first=rows[0],isCouncil=first.category==='council',seats=isCouncil?Number(first.seats):1;
-  if(isCouncil)(pools[first.quotaGroup||g]??=[]).push({g,rows,d,seats});
+  if(isCouncil)(pools[first.quotaGroup&&Number(first.quota)>0?first.quotaGroup:g]??=[]).push({g,rows,d,seats});
   if(!completeCount(d,rows))continue;
   const explicit={};for(const r of rows){const m=confirmedOfficialMark(d,rows,r);if(m)explicit[r.id]=m}
   result[g]=explicit;

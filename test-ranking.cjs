@@ -52,3 +52,10 @@ yilanData.data['council:10002:11'].rows.p=250;assert.deepEqual(completedCountMar
 yilanData.data['council:10002:11'].rows.p=251;assert.deepEqual(completedCountMarks(yilanGroups,yilanData,allocate)['council:10002:11'],{p:'◎'});
 yilanData.data['council:10002:08'].sent=46;assert.equal(completedCountMarks(yilanGroups,yilanData,allocate)['council:10002:08'],undefined);
 console.log('5 equal-contest threshold cases passed');
+
+const auditElectorate=JSON.parse(html.split('const verifiedElectorate2026=')[1].split('\n')[0].replace(/;$/,''));
+assert.equal(Object.keys(auditElectorate).length,19);
+const equalTown={'township:10013:10013080':[{id:'q',category:'town',seats:1,quota:0,number:1,gender:'男'}]};
+assert.deepEqual(completedCountMarks(equalTown,{data:{'township:10013:10013080':snap({q:3710})}},allocate),{'township:10013:10013080':{q:'◎'}});
+assert.deepEqual(completedCountMarks(equalTown,{data:{'township:10013:10013080':snap({q:3709})}},allocate),{'township:10013:10013080':{q:'<'}});
+console.log('3 electorate audit cases passed');
