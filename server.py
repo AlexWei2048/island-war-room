@@ -670,14 +670,39 @@ def udn_parse(doc,observed):
    if city_token(c['city']) not in (city_token(g[0].get('cityOriginal','')),city_token(g[0].get('cityDisplay',''))):raise ValueError('县市不符')
    sent,total=number(c['station']['active']),number(c['station']['total'])
    if not 0<sent<=total:raise ValueError('尚无回报')
-   candidates=[]
-   for cand in c['candidate']:
-    val=next((cand[k] for k in ('count','votes','voteCount','tickets') if k in cand),None)
-    candidates.append({**cand,'_votes':val})
+   candidates=c['candidate']
+   # UDN's public candidate.list carries separate source-specific tallies.
+   # Only use a source present exactly once for EVERY candidate. Never mix
+   # channels, infer absent votes, or silently label CEC data independent.
+   upstream=None;provenance='published_media'
+   if candidates and all(isinstance(cand.get('list'),list) for cand in candidates):
+    maps=[]
+    for cand in candidates:
+     by_source={};duplicate=set()
+     for item in cand['list']:
+      label=str(item.get('source') or '').strip()
+      if not label or item.get('votes') is None:continue
+      if label in by_source:duplicate.add(label)
+      by_source[label]=item['votes']
+     for label in duplicate:by_source.pop(label,None)
+     maps.append(by_source)
+    shared=set.intersection(*(set(m) for m in maps))
+    def source_rank(label):
+     tag=label.casefold().replace(' ','')
+     if tag in ('udn','聯合報','联合报','聯合新聞網','联合新闻网'):return 0
+     if tag in ('cec','中選會','中选会','中央選舉委員會','中央选举委员会'):return 1
+     return 2
+    known=[label for label in shared if source_rank(label)<2]
+    if not known:raise ValueError('未识别或不完整的同源票数')
+    upstream=sorted(known,key=lambda label:(source_rank(label),label))[0]
+    candidates=[{**cand,'_votes':m[upstream]} for cand,m in zip(candidates,maps)]
+    provenance='cec_republished' if source_rank(upstream)==1 else 'published_media'
+   else:
+    candidates=[{**cand,'_votes':next((cand[k] for k in ('count','votes','voteCount','tickets') if k in cand),None)} for cand in candidates]
    votes=media_mayor_rows(g,candidates,'number','name','_votes')
    raw_time=c.get('updatedAt') or c.get('updateTime') or c.get('record_time')
    ts=stamp(raw_time) if raw_time else stamp(observed)
-   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'source' if raw_time else 'observed'}
+   out[key]={'as_of':ts,'sent':sent if provenance=='cec_republished' or upstream is None else None,'total':total if provenance=='cec_republished' or upstream is None else None,'rows':votes,'marks':{},'marks_available':False,'provenance':provenance,'upstream':upstream,'time_basis':'source' if raw_time else 'observed'}
   except (ValueError,TypeError,KeyError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
 def udn_town_parse(doc,code,observed):
@@ -711,7 +736,8 @@ def poll_udn():
    # Council and township payloads are not promoted until their schema is verified.
    print('UDN LIVE',json.dumps(MEDIA_DIAG['udn'],ensure_ascii=False),flush=True)
    nonempty=next((c for c in doc.values() if isinstance(c,dict) and c.get('candidate')),None)
-   if nonempty is not None:print('UDN candidate sample',json.dumps(media.json_shape(nonempty),ensure_ascii=False)[:3000],flush=True)
+   if nonempty is not None:
+    print('UDN candidate sample',json.dumps({'shape':media.json_shape(nonempty),'source_labels':sorted({str(item.get('source')) for cand in nonempty['candidate'] for item in (cand.get('list') or []) if isinstance(item,dict)})},ensure_ascii=False)[:3500],flush=True)
    for endpoint in ('votecounting_member','votecounting_first'):
     try:
      payload=json.loads(media.get('udn',UDN_BASE+endpoint))
