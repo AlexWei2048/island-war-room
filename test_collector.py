@@ -38,4 +38,18 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(s.CURSORS['council'],6)
    self.assertEqual(s.collect_category('council'),0)
    self.assertEqual(s.CURSORS['council'],12)
+ def test_mark_only_after_complete(self):
+  g=[{'number':1,'name':'甲','id':'a'}]
+  page='<p>資料更新時間：11/28 16:05:00</p><p>已送/應送: 1/4</p><table><tr><th>註記</th><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>◎</td><td>1</td><td>甲</td><td>100</td></tr></table>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(page,g)['marks'],{})
+   self.assertEqual(s.cec_parse(page.replace('1/4','4/4'),g)['marks'],{'a':'◎'})
+ def test_unchanged_votes_keep_last_check(self):
+  payload={'as_of':'2026-11-28T16:01:00+08:00','sent':1,'total':2,'rows':{'a':100},'marks':{}}
+  s.save('cec','test-check',payload)
+  payload={**payload,'as_of':'2026-11-28T16:02:00+08:00'}
+  s.save('cec','test-check',payload)
+  with s.connect() as db:
+   self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-check'").fetchone()[0],1)
+   self.assertEqual(db.execute("SELECT stamp FROM checks WHERE district='test-check'").fetchone()[0],payload['as_of'])
 if __name__=='__main__':unittest.main()

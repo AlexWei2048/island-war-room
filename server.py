@@ -1,7 +1,8 @@
 """Island Decision Desk: source-specific, fail-closed election count collector."""
-import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib
+import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib,gzip
 from html.parser import HTMLParser
 from pathlib import Path
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from concurrent.futures import ThreadPoolExecutor
@@ -28,11 +29,21 @@ SOURCES={
 STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
 DB=Path(os.environ.get('DB_PATH','/data/warroom.sqlite'));DB.parent.mkdir(parents=True,exist_ok=True)
 LOCK=threading.RLock()
-def connect(): return sqlite3.connect(DB,timeout=20)
+@contextmanager
+def connect():
+ db=sqlite3.connect(DB,timeout=20)
+ try:
+  with db:yield db
+ finally:db.close()
 with connect() as db:
  db.execute('PRAGMA journal_mode=WAL')
  db.execute('CREATE TABLE IF NOT EXISTS snapshots(source TEXT,district TEXT,stamp TEXT,observed TEXT,digest TEXT,payload TEXT,PRIMARY KEY(source,district,stamp,digest))')
  db.execute('CREATE INDEX IF NOT EXISTS history ON snapshots(source,district,stamp)')
+ db.execute('CREATE TABLE IF NOT EXISTS checks(source TEXT,district TEXT,checked TEXT,stamp TEXT,PRIMARY KEY(source,district))')
+CACHE_LOCK=threading.Lock()
+LATEST_CACHE={'at':0,'payload':None}
+STATIC={}
+THREADS={}
 def now():return datetime.datetime.now(TZ)
 def norm(s):return ''.join(unicodedata.normalize('NFKC',str(s)).replace('臺','台').split())
 def number(x):
@@ -77,12 +88,12 @@ def cec_parse(body,group):
  if not m:raise ValueError('没有开票所进度')
  sent,total=map(int,m.groups())
  if not 0<sent<=total:raise ValueError('尚未有已回报投开票所')
- expected={r['number']:r for r in group};found={}
+ expected={r['number']:r for r in group};found={};marks={};mark_column=False
  for tab in p.tables:
   for i,h in enumerate(tab):
    h=list(map(norm,h))
    if not all(k in h for k in ('號次','姓名','得票數')):continue
-   ix=[h.index(k) for k in ('號次','姓名','得票數')]
+   ix=[h.index(k) for k in ('號次','姓名','得票數')];mi=h.index('註記') if '註記' in h else None;mark_column=mi is not None
    for tr in tab[i+1:]:
     if len(tr)!=len(h):continue
     try:no=number(tr[ix[0]])
@@ -90,9 +101,10 @@ def cec_parse(body,group):
     r=expected.get(no)
     if not r or norm(tr[ix[1]])!=norm(r.get('nameOriginal',r['name'])) or no in found:raise ValueError('候选人号次/姓名不符')
     found[no]=number(tr[ix[2]])
+    if mi is not None and norm(tr[mi]):marks[expected[no]['id']]=norm(tr[mi])
    break
  if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
- return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
+ return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()},'marks':marks if sent==total else {},'marks_available':mark_column and sent==total}
 def fetch(url):
  req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
  with urllib.request.urlopen(req,timeout=10) as r:
@@ -100,11 +112,14 @@ def fetch(url):
   if len(b)>4_000_000:raise ValueError('响应过大')
   return b.decode(r.headers.get_content_charset() or 'utf-8')
 def save(source,district,p):
- digest=hashlib.sha256(json.dumps({k:p[k] for k in ('sent','total','rows')},sort_keys=True).encode()).hexdigest()
+ digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available')},sort_keys=True).encode()).hexdigest()
  with LOCK,connect() as db:
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
-  if prev and (prev[0]>p['as_of'] or prev[1]==digest):return
-  db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(source,district,p['as_of'],now().isoformat(),digest,json.dumps(p,ensure_ascii=False)))
+  if prev and prev[0]>p['as_of']:return
+  checked=now().isoformat()
+  db.execute('INSERT INTO checks VALUES(?,?,?,?) ON CONFLICT(source,district) DO UPDATE SET checked=excluded.checked,stamp=MAX(checks.stamp,excluded.stamp)',(source,district,checked,p['as_of']))
+  if prev and prev[1]==digest:return
+  db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(source,district,p['as_of'],checked,digest,json.dumps(p,ensure_ascii=False)))
 # Rotate pending probes so a single late district cannot block other returns.
 CURSORS={}
 READY=set()
@@ -133,7 +148,17 @@ def collect_category(category):
    return 'error'
  # Small rotating probes until a valid result arrives. Then bounded batches.
  limit=(22 if category=='mayor' else 36) if category in READY else 6
- batch=select_batch(category,items,limit)
+ # Preserve rotating fairness; prioritize unfinished races after the first validated cycle.
+ if category in READY:
+  with connect() as db:
+   recent=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY district) a ON s.rowid=a.id").fetchall()
+  complete={d for d,p in recent if (lambda x:x['sent']==x['total'])(json.loads(p))}
+  active=[x for x in items if x[0] not in complete];done=[x for x in items if x[0] in complete]
+  if active and done:
+   n=min(len(done),max(1,limit//6))
+   batch=select_batch(category+':active',active,limit-n)+select_batch(category+':done',done,n)
+  else:batch=select_batch(category,items,limit)
+ else:batch=select_batch(category,items,limit)
  with ThreadPoolExecutor(max_workers=3) as ex: outcomes=list(ex.map(one,batch))
  count=outcomes.count('ok')
  if count:READY.add(category)
@@ -151,23 +176,38 @@ def poll_category(category):
    print('CEC poll:',category,type(e).__name__,str(e)[:120],flush=True)
   time.sleep((60 if category=='mayor' else 30) if category in READY else 90)
  if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留历史数据'}
-def latest():
+def latest_uncached():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
+  checks={(s,d):(checked,stamp) for s,d,checked,stamp in db.execute('SELECT source,district,checked,stamp FROM checks')}
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
  for s,d,p in items:
-  if s in result:result[s]['data'][d]=json.loads(p)
+  if s in result:
+   item=json.loads(p)
+   if (s,d) in checks:item['checked_at'],item['source_updated_at']=checks[s,d]
+   result[s]['data'][d]=item
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  return {'server_time':now().isoformat(),'sources':result}
+def latest():
+ with CACHE_LOCK:
+  if LATEST_CACHE['payload'] is None or time.monotonic()-LATEST_CACHE['at']>=3:
+   LATEST_CACHE.update(at=time.monotonic(),payload=latest_uncached())
+  return LATEST_CACHE['payload']
 class Handler(BaseHTTPRequestHandler):
- def reply(self,obj,typ='application/json; charset=utf-8',status=200):
-  b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
-  self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(b)
+ def reply(self,obj,typ='application/json; charset=utf-8',status=200,cache='no-store'):
+  b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()
+  encoded='gzip' in self.headers.get('Accept-Encoding','').lower() and len(b)>2048
+  if encoded:b=gzip.compress(b,compresslevel=3)
+  self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control',cache);self.send_header('Vary','Accept-Encoding');self.send_header('X-Content-Type-Options','nosniff')
+  if encoded:self.send_header('Content-Encoding','gzip')
+  self.end_headers()
+  try:self.wfile.write(b)
+  except (BrokenPipeError,ConnectionResetError):pass
  def do_GET(self):
   u=urlsplit(self.path);q=parse_qs(u.query)
-  if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER)})
+  if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER),'collectors':{k:v.is_alive() for k,v in THREADS.items()},'collection':COLLECTION.copy()})
   if u.path=='/api/latest':return self.reply(latest())
-  if u.path=='/api/roster':return self.reply([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER])
+  if u.path=='/api/roster':return self.reply(ROSTER_PUBLIC,cache='public, max-age=300')
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]
    if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)
@@ -175,11 +215,13 @@ class Handler(BaseHTTPRequestHandler):
    return self.reply([json.loads(r[0]) for r in rows])
   if re.fullmatch(r'/maps/\d{5}\.json',u.path):
    path=ROOT/u.path.lstrip('/')
-   if path.is_file():return self.reply(path.read_bytes())
+   if path.is_file():return self.reply(path.read_bytes(),cache='public, max-age=3600')
    return self.reply({'error':'not found'},status=404)
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
+ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
- threading.Thread(target=poll_category,args=('mayor',),daemon=True).start()
- threading.Thread(target=poll_category,args=('council',),daemon=True).start()
+ for category in ('mayor','council'):
+  th=threading.Thread(target=poll_category,args=(category,),daemon=True)
+  THREADS[category]=th;th.start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
