@@ -311,7 +311,28 @@ def audit_complete_equal_results(latest,known):
   print('CEC EQUAL PROOF AUDIT',json.dumps(rows,ensure_ascii=False,separators=(',',':')),flush=True)
  except Exception as e:print('CEC EQUAL PROOF AUDIT ERROR',str(e),flush=True)
 
+def probe_missing_council_electorates():
+ # Limited diagnostic requests for the six still-unresolved equal council races.
+ targets=['council:10004:07','council:10004:08','council:66000:03','council:66000:14','council:10008:08','council:10010:07']
+ paths=set()
+ for g in targets:
+  page=GROUP[g][0]['page'];prefix,filename=page.split('/')
+  paths.add('S'+page[1:]);paths.add('S'+prefix[1:]+'/'+filename[:5]+'000000000000.html')
+  paths.add('SC/'+filename[:5]+'000000000000.html')
+ towns={'10004':{'橫山鄉','尖石鄉','芎林鄉'},'66000':{'龍井區','大肚區','烏日區','東勢區','石岡區','新社區','和平區'}}
+ for g,group in MAYOR_TOWNS.items():
+  if group[0].get('townOriginal') in towns.get(group[0].get('code'),set()):
+   paths.add('S'+group[0]['page'][1:])
+ for path in sorted(paths):
+  try:
+   body=fetch(CEC_BASE+path);p=Tables();p.feed(body)
+   print('CEC STATS PROBE',json.dumps({'path':path,'title':' '.join(p.all)[:800],'tables':[t[:12] for t in p.tables[:4]]},ensure_ascii=False)[:6000],flush=True)
+  except Exception as e:print('CEC STATS PROBE ERROR',path,str(e)[:160],flush=True)
+  time.sleep(.25)
+  if upstream_delay()>0:break
+
 def poll_official_electorates():
+ probe_done=False
  while now()<END:
   if now()<START:time.sleep(30);continue
   with connect() as db:
@@ -319,6 +340,9 @@ def poll_official_electorates():
    known={g:(n,v) for g,n,v in db.execute('SELECT district,electorate,valid_votes FROM official_electorates')}
   latest={g:json.loads(p) for g,p in entries}
   audit_complete_equal_results(latest,known)
+  if not probe_done:
+   probe_done=True
+   probe_missing_council_electorates()
   by_map={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
   missing=[];checked=0;found=0
   for district,group in GROUP.items():
