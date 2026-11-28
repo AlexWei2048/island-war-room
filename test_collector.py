@@ -109,6 +109,13 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(found,{key:page})
    for bad in ('<a href="https://example.org/'+page+'">松山區 區長選舉</a>',valid.replace('松山區','信義區'),valid.replace('ZZ/','TC/')):
     self.assertEqual(s.town_directory(bad)[0],{})
+ def test_town_probe_pages_are_roster_matched(self):
+  pages=s.town_probe_pages()
+  self.assertGreater(len(pages),0)
+  self.assertEqual(set(pages),{k for k,g in s.GROUP.items() if g[0]['category']=='town'} & {g[0]['mapId'] for g in s.MAYOR_TOWNS.values()})
+  for k,path in pages.items():
+   self.assertEqual(path,'TD/'+k.split(':')[1]+'00'+k.split(':')[-1][-3:]+'0000000.html')
+   self.assertEqual(s.GROUP[k][0]['category'],'town')
  def test_retry_delay(self):
   self.assertEqual(s.retry_delay('120'),120)
   self.assertEqual(s.retry_delay('99999'),900)

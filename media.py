@@ -26,7 +26,7 @@ class Assets(HTMLParser):
  def __init__(self):super().__init__(convert_charrefs=True);self.urls=[]
  def handle_starttag(self,tag,attrs):
   for key,v in attrs:
-   if key in ('src','href','data-url','data-api') and v:self.urls.append(v)
+   if key in ('src','href','data-url','data-api','data-src','data-endpoint') and v:self.urls.append(v)
 def hints(sid,base,body):
  p=Assets();p.feed(body)
  raw=p.urls+re.findall(r'''["']((?:https://|/|\./|\.\./|[\w-]+/)[^"'<> \t\r\n]{1,260})["']''',body)
@@ -54,14 +54,15 @@ def inspect_public(sid):
     for v in parser.urls:
      try:
       x=urljoin(u,v);a=urlsplit(x)
-      if allowed(sid,x) and a.path.endswith('.js') and not re.search(r'(?i)jquery|analytics|tracking|gtm|advert|bootstrap|polyfill|vendor',a.path):assets.add(x)
+      if allowed(sid,x) and a.path.endswith(('.js','.mjs')) and not re.search(r'(?i)jquery|analytics|tracking|gtm|advert|bootstrap|polyfill|vendor|md5|adpushup',a.path):assets.add(x)
      except ValueError:continue
     links.update(hints(sid,u,b))
    report.append(item)
   except urllib.error.HTTPError as e:report.append({'url':u,'http':e.code})
   except Exception as e:report.append({'url':u,'error':type(e).__name__})
- # Read at most two public first-party scripts, favor application bundles.
- scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index',urlsplit(u).path)),u))[:4 if sid=='gvm' else 2]
+ # Read at most four public first-party scripts, favor application bundles.
+ # Discovery only: do not follow or activate an inferred data endpoint.
+ scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index|_nuxt|assets',urlsplit(u).path)),bool(re.search(r'(?i)default\.js|/c\.js',urlsplit(u).path)),u))[:4]
  for u in scripts:
   try:
    b=get(sid,u);links.update(hints(sid,u,b));report.append({'script':u,'bytes':len(b)})

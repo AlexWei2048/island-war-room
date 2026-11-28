@@ -46,6 +46,17 @@ def build_mayor_towns():
  return out,missing
 MAYOR_TOWNS,MAYOR_TOWN_UNMATCHED=build_mayor_towns()
 print('CEC configured mayor-town geographic pages',len(MAYOR_TOWNS),'unmatched',MAYOR_TOWN_UNMATCHED,flush=True)
+# Historical CEC compiled menu: Candidate Votes for Township and Municipal
+# Indigenous District Chief uses serial prefix TD and district component d.
+# Reference fixture: hopehhchen/twn-watch-party-2026/tests/fixtures/cec/tree-compiled.min.json.gz.
+# These are candidate probe paths, not verified current-year results. Only
+# current official title, timestamp, station progress and full roster can pass.
+def town_probe_pages():
+ return {g[0]['mapId']:g[0]['page'].replace('TC/','TD/',1) for g in MAYOR_TOWNS.values()
+         if g[0]['mapId'] in GROUP and GROUP[g[0]['mapId']][0]['category']=='town'}
+TOWN_PROBE_PAGES=town_probe_pages()
+DIRECTORY.update(historical_format_probes=len(TOWN_PROBE_PAGES))
+print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 SOURCES={
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
@@ -253,7 +264,7 @@ def collect_category(category):
  if category=='town':
   # Directory discovered paths are used only with strict local title and roster validation.
   by_map={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
-  items=[(k,[{**r,'page':path,'townOriginal':by_map[k]['townOriginal'],'cecCityOriginal':by_map[k]['cecCityOriginal']} for r in GROUP[k]]) for k,path in TOWN_PAGES.copy().items() if k in GROUP and k in by_map]
+  items=[(k,[{**r,'page':path,'townOriginal':by_map[k]['townOriginal'],'cecCityOriginal':by_map[k]['cecCityOriginal']} for r in GROUP[k]]) for k,path in {**TOWN_PROBE_PAGES,**TOWN_PAGES.copy()}.items() if k in GROUP and k in by_map]
  if not items:return 0
  def one(item):
   district,g=item
@@ -271,7 +282,7 @@ def collect_category(category):
    print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
    return 'error'
  # Small rotating probes until a valid result arrives. Then bounded batches.
- limit=(18 if category=='mayor-town' else 18 if category=='town' else 22 if category=='mayor' else 36) if category in READY else (22 if category=='mayor' else 18 if category=='council' else 6)
+ limit=(18 if category=='mayor-town' else 18 if category=='town' else 22 if category=='mayor' else 36) if category in READY else (22 if category=='mayor' else 18 if category=='council' else 12 if category=='town' else 6)
  # Preserve rotating fairness; prioritize unfinished races after the first validated cycle.
  if category in READY:
   with connect() as db:
@@ -312,14 +323,15 @@ def preflight():
 def poll_category(category):
  start=START+datetime.timedelta(minutes=3) if category=='mayor-town' else START
  while now()<start:time.sleep(min(15,max(1,(start-now()).total_seconds())))
- failures=0
+ failures=0;next_directory=0
  while now()<END:
   if upstream_delay()>0:
    time.sleep(min(30,max(1,upstream_delay())));continue
-  if category=='town' and not TOWN_PAGES:
+  if category=='town' and time.monotonic()>=next_directory:
+   next_directory=time.monotonic()+300
    try:inspect_directory(fetch(CEC_BASE))
    except Exception as e:print('CEC directory unavailable',type(e).__name__,str(e)[:100],flush=True)
-   if not TOWN_PAGES:time.sleep(300);continue
+  if category=='town' and not (TOWN_PROBE_PAGES or TOWN_PAGES):time.sleep(300);continue
   try:
    # Give official county/council collectors priority if upstream is rate-limiting.
    if category in ('mayor-town','town') and any(k in COLLECTION.get(c,{}).get('outcomes',{}) for c in ('mayor','council') for k in ('http_429','http_503')):
@@ -407,7 +419,9 @@ def latest_uncached():
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
  result['cec']['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':COLLECTION.get('mayor-town',{}).get('covered',0)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
- result['cec']['coverage']['town']['configured']=len(TOWN_PAGES)
+ result['cec']['coverage']['town']['configured']=len({**TOWN_PROBE_PAGES,**TOWN_PAGES})
+ result['cec']['coverage']['town']['directory_confirmed']=len(TOWN_PAGES)
+ result['cec']['coverage']['town']['historical_format_probes']=len(TOWN_PROBE_PAGES)
  return {'server_time':now().isoformat(),'sources':result}
 def latest():
  with CACHE_LOCK:
