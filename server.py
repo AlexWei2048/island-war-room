@@ -564,15 +564,28 @@ def pts_get(url):
 def pts_discover():
  body=pts_get(PTS_PAGE);parser=media.Assets();parser.feed(body)
  scripts=[urljoin(PTS_PAGE,u) for u in parser.urls if re.search(r'\.js(?:\?|$)',u) and urlsplit(urljoin(PTS_PAGE,u)).hostname=='news.pts.org.tw']
- candidates=set();contexts=[]
- for url,raw in [(PTS_PAGE,body)]+[(u,pts_get(u)) for u in list(dict.fromkeys(scripts))[:12]]:
-  for m in re.finditer(r'(?i)/api/public/election|council(?:or|s|ors)?(?:[/?"\x27]|District)|(?:district|county)[^"\x27\s]{0,40}\.json',raw):
-   if len(contexts)<24:contexts.append({'url':url,'text':raw[max(0,m.start()-100):m.end()+150]})
+ candidates=set();contexts=[];queue=list(dict.fromkeys(scripts));seen=set()
+ # Trace route module imports and runtime configuration, rather than guess endpoint names.
+ for url,raw in [(PTS_PAGE,body)]:
+  for m in re.finditer(r'(?i)(?:apiBase|baseURL|/api/public/election|runtimeConfig|electionApi)',raw):
+   if len(contexts)<12:contexts.append({'url':url,'text':raw[max(0,m.start()-100):m.end()+180]})
+ while queue and len(seen)<32:
+  url=queue.pop(0)
+  if url in seen:continue
+  seen.add(url)
+  try:raw=pts_get(url)
+  except Exception as e:
+   if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):raise
+   continue
+  for m in re.finditer(r'["\x27](\./[A-Za-z0-9_-]+\.js)["\x27]',raw):
+   u=urljoin(url,m[1])
+   if u not in seen and u not in queue:queue.append(u)
+  for m in re.finditer(r'(?i)/api/public/election|(?:loadCouncil|fetchCouncil|councilResults|councilRoster|councilVotes|councilSummary|apiBase|mayors)[^;]{0,100}(?:fetch|json|/council|/mayors)|["\x27\x60][^"\x27\x60]{0,100}/(?:council|district|mayors|head|roster)[^"\x27\x60]{0,100}["\x27\x60]',raw):
+   if len(contexts)<65:contexts.append({'url':url,'text':raw[max(0,m.start()-90):m.end()+160]})
   for m in re.finditer(r'(?i)(?:https://news\.pts\.org\.tw)?(?:/projects/2026-election)?/api/public/election/(?:2026/)?[a-z][a-z0-9_-]*',raw):
    u=m[0]
-   if re.search(r'council|district',u,re.I):
-    candidates.add(PTS_API+u.rstrip('/').split('/')[-1])
- print('PTS DISCOVERY',json.dumps({'scripts':scripts,'contexts':contexts,'candidates':sorted(candidates)},ensure_ascii=False)[:18000],flush=True)
+   if re.search(r'council|district',u,re.I):candidates.add(PTS_API+u.rstrip('/').split('/')[-1])
+ print('PTS DISCOVERY',json.dumps({'scripts_checked':len(seen),'contexts':contexts,'candidates':sorted(candidates)},ensure_ascii=False)[:28000],flush=True)
  return candidates
 def pts_council_parse(doc):
  # Same documented PTS election feed conventions; only accept explicit
@@ -622,7 +635,7 @@ def poll_pts():
     try:candidates=pts_discover()
     except Exception as e:print('PTS DISCOVERY error',str(e)[:180],flush=True)
     # Read-only probes; only a verified full response may be activated.
-    candidates.update(PTS_API+x for x in ('councilors','councils','council'))
+    # Previous guessed endpoints returned 404; do not repeat them.
     for url in sorted(candidates)[:6]:
      try:
       doc=json.loads(pts_get(url))
