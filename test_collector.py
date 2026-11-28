@@ -354,6 +354,15 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(bad)
    district['candidates'].pop()
    self.assertFalse(s.pts_council_parse(doc)[0])
+ def test_udn_council_dual_name_alias_strict(self):
+  g=[{'number':1,'name':'孔垂崢','nameOriginal':'孔垂崢 Haisul Islituan','id':'a'},{'number':2,'name':'林家豪','id':'b'}]
+  rows=[{'number':1,'name':'孔垂崢','votes':100},{'number':2,'name':'林家豪','votes':50}]
+  self.assertEqual(s.media_mayor_rows(g,rows,'number','name','votes',name_match=s.udn_council_name_match),{'a':100,'b':50})
+  with self.assertRaises(ValueError):s.media_mayor_rows(g,rows,'number','name','votes')
+  with self.assertRaises(ValueError):s.media_mayor_rows(g,[{**rows[0],'name':'孔垂'} ,rows[1]],'number','name','votes',name_match=s.udn_council_name_match)
+  with self.assertRaises(ValueError):s.media_mayor_rows(g,[{**rows[0],'number':2},rows[1]],'number','name','votes',name_match=s.udn_council_name_match)
+  self.assertFalse(s.udn_council_name_match(g+[{'number':3,'name':'孔垂崢','id':'c'}],g[0],'孔垂崢'))
+  self.assertTrue(s.udn_council_name_match([{'number':4,'name':'戴瑋姗'}],{'number':4,'name':'戴瑋姗'},'戴瑋姍'))
  def test_udn_council_verified_roster(self):
   key='council:63000:01';g=s.GROUP[key]
   area={'code':'tpc01','station':{'active':1,'total':2},'candidates':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]}
