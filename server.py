@@ -245,7 +245,7 @@ def fetch(url):
   if len(b)>4_000_000:raise ValueError('响应过大')
   return b.decode(r.headers.get_content_charset() or 'utf-8-sig')
 def save(source,district,p):
- digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available','provenance','upstream','time_basis')},sort_keys=True).encode()).hexdigest()
+ digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available','media_calls','provenance','upstream','time_basis')},sort_keys=True).encode()).hexdigest()
  with LOCK,connect() as db:
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
   last_check=db.execute('SELECT stamp FROM checks WHERE source=? AND district=?',(source,district)).fetchone()
@@ -828,7 +828,7 @@ def udn_parse(doc,observed):
    votes=media_mayor_rows(g,candidates,'number','name','_votes')
    raw_time=c.get('updatedAt') or c.get('updateTime') or c.get('record_time')
    ts=stamp(raw_time) if raw_time else stamp(observed)
-   out[key]={'as_of':ts,'sent':sent if provenance=='cec_republished' or upstream is None else None,'total':total if provenance=='cec_republished' or upstream is None else None,'rows':votes,'marks':{},'marks_available':False,'provenance':provenance,'upstream':upstream,'time_basis':'source' if raw_time else 'observed'}
+   out[key]={'as_of':ts,'sent':sent if provenance=='cec_republished' or upstream is None else None,'total':total if provenance=='cec_republished' or upstream is None else None,'rows':votes,'marks':{},'marks_available':False,'media_calls':explicit_media_calls(g,candidates,'number','udn'),'provenance':provenance,'upstream':upstream,'time_basis':'source' if raw_time else 'observed'}
   except (ValueError,TypeError,KeyError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
 def udn_city_parse(doc,code,observed):
@@ -877,6 +877,16 @@ def save_udn_town_sum(key,p):
   prev=db.execute("SELECT payload FROM snapshots WHERE source='udn' AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1",(key,)).fetchone()
   if prev and json.loads(prev[0]).get('aggregation')!='complete_same_response_townships':return 'direct_preferred'
  return save('udn',key,p)
+def explicit_media_calls(group,cands,no_key,kind):
+ # Only actual publisher declarations, not leading status or inferred seat allocation.
+ expected={r['number']:r['id'] for r in group};out={}
+ for c in cands:
+  if kind=='cti':
+   declared=c.get('status')=='elected' and c.get('sourceMark')=='V' and c.get('declarationSource') in ('self','cec')
+  elif kind=='udn':declared=c.get('stamp_elected') is True
+  else:declared=False
+  if declared:out[expected[number(c[no_key])]]='◎'
+ return out
 def udn_council_parse(doc,code,observed):
  county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
  if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
@@ -894,7 +904,7 @@ def udn_council_parse(doc,code,observed):
    sent,total=number(area['station']['active']),number(area['station']['total'])
    if not 0<sent<=total:raise ValueError('尚无有效回报')
    votes=media_mayor_rows(g,area['candidates'],'number','name','votes')
-   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'UDN council detail','time_basis':'source' if raw_time else 'observed'}
+   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'media_calls':explicit_media_calls(g,area['candidates'],'number','udn'),'provenance':'published_media','upstream':'UDN council detail','time_basis':'source' if raw_time else 'observed'}
   except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
 def udn_batch_codes(codes,cursor,limit=8):
@@ -1183,7 +1193,7 @@ def cti_parse_state(live,category,county=None):
     if seen[key]!=votes:out.pop(key,None);raise ValueError('同页重复选区票数冲突')
     continue
    seen[key]=votes
-   out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'CTI live page','time_basis':'source'}
+   out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'media_calls':explicit_media_calls(g,c,'no','cti'),'provenance':'published_media','upstream':'CTI live page','time_basis':'source'}
   except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad,{'mode':mode,'phase':phase,'updated_at':ts,'settings_time':str(cfg['updatedAt'])[:80],'time_basis':'displayed' if live.get('_display_time') else 'settings'}
 def poll_cti():
