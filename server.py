@@ -877,14 +877,34 @@ def save_udn_town_sum(key,p):
   prev=db.execute("SELECT payload FROM snapshots WHERE source='udn' AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1",(key,)).fetchone()
   if prev and json.loads(prev[0]).get('aggregation')!='complete_same_response_townships':return 'direct_preferred'
  return save('udn',key,p)
+def udn_council_parse(doc,code,observed):
+ county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
+ if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
+ raw_time=doc.get('updatedAt') or doc.get('updateTime');ts=stamp(raw_time or observed)
+ if not isinstance(doc.get('area_list'),list):raise ValueError('议员选区集合无效')
+ out={};seen=set();bad={}
+ for area in doc['area_list']:
+  try:
+   match=re.fullmatch(re.escape(code)+r'(\d{1,3})',str(area['code']),re.I)
+   if not match:raise ValueError('议员选区代码不符')
+   key='council:'+county+':'+str(int(match[1])).zfill(2);g=GROUP[key]
+   if key in seen:out.pop(key,None);raise ValueError('重复选区')
+   seen.add(key)
+   if g[0]['category']!='council':raise ValueError('选举类别不符')
+   sent,total=number(area['station']['active']),number(area['station']['total'])
+   if not 0<sent<=total:raise ValueError('尚无有效回报')
+   votes=media_mayor_rows(g,area['candidates'],'number','name','votes')
+   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'UDN council detail','time_basis':'source' if raw_time else 'observed'}
+  except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
 def udn_batch_codes(codes,cursor,limit=8):
  if not codes:return [],cursor
  batch=[codes[(cursor+i)%len(codes)] for i in range(min(limit,len(codes)))]
  return batch,cursor+len(batch)
 def poll_udn():
- cursor=0;round_no=0;codes=list(UDN_CODES)
+ cursor=0;council_cursor=0;round_no=0;codes=list(UDN_CODES)
  while now()<END:
-  delay=60;n=0;town_n=0;sum_n=0;sum_errors={};bad={};detail_errors={};county_valid=[];rate_limited=False
+  delay=60;n=0;town_n=0;sum_n=0;council_n=0;council_errors={};sum_errors={};bad={};detail_errors={};county_valid=[];rate_limited=False
   # Summary endpoint is frequently leader-only. Failure must not block the
   # independently working township detail feed.
   try:
@@ -915,22 +935,28 @@ def poll_udn():
      detail_errors[reason]=detail_errors.get(reason,0)+1
      if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
       delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));rate_limited=True;break
-   # Low-frequency public council route diagnostics only; no inferred counts.
-   if not rate_limited and round_no%10==0:
-    try:
-     probe_code=codes[(round_no//10)%len(codes)]
-     payload=json.loads(media.get('udn',UDN_BASE+'votecounting_member?city='+probe_code))
-     print('UDN COUNCIL PROBE',probe_code,json.dumps(media.json_shape(payload),ensure_ascii=False)[:6000],flush=True)
-    except Exception as e:
-     print('UDN COUNCIL PROBE error',type(e).__name__,str(e)[:120],flush=True)
-     if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));rate_limited=True
+   # Verified public council endpoint, bounded to four counties per round.
+   if not rate_limited:
+    council_batch,_=udn_batch_codes(codes,council_cursor,4)
+    for code in council_batch:
+     council_cursor+=1
+     try:
+      payload=json.loads(media.get('udn',UDN_BASE+'votecounting_member?city='+code))
+      rows,rejected=udn_council_parse(payload,code,now().isoformat())
+      council_n+=sum(save('udn',k,p)!='stale' for k,p in rows.items())
+      for reason,num in rejected.items():council_errors[reason]=council_errors.get(reason,0)+num
+     except Exception as e:
+      reason=str(e)[:120];council_errors[reason]=council_errors.get(reason,0)+1
+      if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
+       delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));rate_limited=True;break
   checked=now().isoformat()
   with connect() as db:
    covered=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'mayor:%'").fetchone()[0]
    towns=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'mayor-town:%'").fetchone()[0]
-  valid=n+sum_n+town_n
-  MEDIA_DIAG['udn']={'checked_at':checked,'state':'validated' if valid else 'no_valid_rows','valid':valid,'direct_valid':n,'town_valid':town_n,'complete_town_sum_valid':sum_n,'complete_town_sum_rejected':sum_errors,'rejected':bad,'detail_errors':detail_errors,'county_codes':county_valid,'covered_mayors':covered,'covered_towns':towns,'rate_limited':rate_limited,'url':UDN_BASE+'votecounting_mayor'}
-  STATE['udn']={'state':'ok' if valid and not rate_limited else 'degraded','message':f'累计 {covered}/22 县市、{towns}/368 乡镇细分；本轮县市汇总 {sum_n}、乡镇 {town_n}' + ('；上游限流，退避重试' if rate_limited else ''),'checked_at':checked,'provenance':'published_media'}
+   councils=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'council:%'").fetchone()[0]
+  valid=n+sum_n+town_n+council_n
+  MEDIA_DIAG['udn']={'checked_at':checked,'state':'validated' if valid else 'no_valid_rows','valid':valid,'direct_valid':n,'town_valid':town_n,'complete_town_sum_valid':sum_n,'complete_town_sum_rejected':sum_errors,'rejected':bad,'detail_errors':detail_errors,'county_codes':county_valid,'covered_mayors':covered,'covered_towns':towns,'council_valid':council_n,'council_rejected':council_errors,'covered_councils':councils,'rate_limited':rate_limited,'url':UDN_BASE+'votecounting_mayor'}
+  STATE['udn']={'state':'ok' if valid and not rate_limited else 'degraded','message':f'累计 {covered}/22 县市、{towns}/368 乡镇细分、{councils}/221 议员选区；本轮县市汇总 {sum_n}、乡镇 {town_n}、议员 {council_n}' + ('；上游限流，退避重试' if rate_limited else ''),'checked_at':checked,'provenance':'published_media'}
   print('UDN SYNC',json.dumps(MEDIA_DIAG['udn'],ensure_ascii=False),flush=True)
   round_no+=1
   time.sleep(delay)
