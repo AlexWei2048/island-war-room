@@ -19,7 +19,8 @@ const colors={"中國國民黨":"#000099","民主進步黨":"#1B9431","台灣民
 const short={"中国国民党":"国民党","民主进步党":"民进党","台湾民众党":"民众党","无党籍":"无党籍","劳动党":"劳动党","新党":"新党","亲民党":"亲民党","时代力量":"时代力量","台湾基进":"台湾基进","社会民主党":"社会民主党","司法改革党":"司法改革党","台联党":"台联党","台湾绿党":"台湾绿党"};
 const tiles=[['基隆市',5,1],['台北市',4,2],['新北市',5,2],['桃园市',3,3],['新竹市',2,4],['新竹县',3,4],['苗栗县',3,5],['台中市',3,6],['彰化县',2,7],['南投县',3,7],['云林县',2,8],['嘉义市',2,9],['嘉义县',3,9],['台南市',2,10],['高雄市',3,10],['屏东县',3,11],['宜兰县',5,4],['花莲县',4,7],['台东县',4,10],['金门县',1,5],['澎湖县',1,8],['连江县',1,1]];
 const order=tiles.map(x=>x[0]);let roster=[],groups={},state={},category='mayor',source='cec',city='',query='',district='',busy=false,next=10,historyVersion=0,localFilter='',localData=null,localLoading='',localError='',localRenderKey='';
-const color=p=>colors[p]||'#a5adb8',party=p=>short[p]||p||'党籍待核';
+const partyKey=p=>typeof p==='string'&&p.trim()&&!/^(null|undefined|nan)$/i.test(p.trim())?p.trim():'党籍待核';
+const color=p=>colors[partyKey(p)]||'#a5adb8',party=p=>short[partyKey(p)]||partyKey(p);
 function current(){return state.sources?.[source]||{data:{}}}
 function value(g,r,s=current()){let v=s.data?.[g]?.rows?.[r.id];return Number.isInteger(v)?v:null}
 function lead(g,s=current()){const a=groups[g]||[],vs=a.map(r=>({r,v:value(g,r,s)}));if(!vs.length||vs.some(x=>x.v===null))return null;vs.sort((a,b)=>b.v-a.v);return vs[0].v>0&&(vs.length===1||vs[0].v>vs[1].v)?vs[0].r:null}
@@ -788,5 +789,5 @@ function latestCsv(s,keys){
 }
 $('exportLatest').onclick=()=>{const s=current(),keys=groupKeys(category);if(!keys.length)return;const blob=new Blob([latestCsv(s,keys)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='岛屿战情室-2026-'+categoryLabel(category)+'-最新票数.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Taipei',hour12:false})+'（北京时间）';if(!busy){next--;if(next<=0){next=10;refresh()}}$('next').textContent=busy?'刷新中':next+'秒'},1000);
-(async()=>{try{roster=await timedFetch('/api/roster',15000);if(!Array.isArray(roster)||!roster.length)throw Error('roster schema');for(const a of roster)(groups[a.districtId]??=[]).push(a);$('city').innerHTML='<option value="">全部县市</option>'+order.map(c=>'<option>'+esc(c)+'</option>').join('');rosterReady=true;await refresh()}catch(e){$('notice').textContent='候选人名单加载失败，请刷新重试。'}})();
+(async()=>{try{roster=await timedFetch('/api/roster',15000);if(!Array.isArray(roster)||!roster.length)throw Error('roster schema');for(const a of roster){a.party=partyKey(a.party);(groups[a.districtId]??=[]).push(a)}$('city').innerHTML='<option value="">全部县市</option>'+order.map(c=>'<option>'+esc(c)+'</option>').join('');rosterReady=true;await refresh()}catch(e){$('notice').textContent='候选人名单加载失败，请刷新重试。'}})();
 </script></body></html>
