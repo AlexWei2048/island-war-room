@@ -705,6 +705,11 @@ def udn_parse(doc,observed):
    out[key]={'as_of':ts,'sent':sent if provenance=='cec_republished' or upstream is None else None,'total':total if provenance=='cec_republished' or upstream is None else None,'rows':votes,'marks':{},'marks_available':False,'provenance':provenance,'upstream':upstream,'time_basis':'source' if raw_time else 'observed'}
   except (ValueError,TypeError,KeyError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
+def udn_city_parse(doc,code,observed):
+ # Published application calls the mayor endpoint with city=.
+ if isinstance(doc,dict) and isinstance(doc.get('candidate'),list):doc={code:doc}
+ if not isinstance(doc,dict) or code not in doc:raise ValueError('县市详情结构不符')
+ return udn_parse({code:doc[code]},observed)
 def udn_town_parse(doc,code,observed):
  county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
  if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
@@ -743,17 +748,32 @@ def poll_udn():
      payload=json.loads(media.get('udn',UDN_BASE+endpoint))
      print('UDN detail',endpoint,json.dumps(media.json_shape(payload),ensure_ascii=False)[:4500],flush=True)
     except Exception as e:print('UDN detail error',endpoint,type(e).__name__,str(e)[:100],flush=True)
-   codes=list(UDN_CODES);town_n=0
+   codes=list(UDN_CODES);town_n=0;city_n=0;detail_errors={}
    for _ in range(4):
     code=codes[cursor%len(codes)];cursor+=1
+    try:
+     payload=json.loads(media.get('udn',UDN_BASE+'votecounting?city='+code))
+     city_rows,city_bad=udn_city_parse(payload,code,now().isoformat())
+     city_n+=sum(save('udn',k,p)!='stale' for k,p in city_rows.items())
+     for reason,num in city_bad.items():detail_errors[reason]=detail_errors.get(reason,0)+num
+     if cursor<=len(codes):
+      race=payload.get(code,payload) if isinstance(payload,dict) else {}
+      cands=race.get('candidate',[]) if isinstance(race,dict) else []
+      print('UDN city candidate',code,json.dumps({'count':len(cands),'sample':media.json_shape(cands),'sources':sorted({str(item.get('source')) for cand in cands if isinstance(cand,dict) for item in (cand.get('list') or []) if isinstance(item,dict)})},ensure_ascii=False)[:2200],flush=True)
+    except Exception as e:
+     reason=('HTTP '+str(e.code)) if isinstance(e,urllib.error.HTTPError) else str(e)[:100]
+     detail_errors[reason]=detail_errors.get(reason,0)+1
+     if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
+      delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));break
     try:
      payload=json.loads(media.get('udn',UDN_BASE+'votecounting_mayor?city='+code))
      town_n+=sum(save('udn',k,p)!='stale' for k,p in udn_town_parse(payload,code,now().isoformat()).items())
     except Exception as e:
      print('UDN town error',code,type(e).__name__,str(e)[:100],flush=True)
      if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):break
-   MEDIA_DIAG['udn']['town_valid']=town_n
-   if town_n:STATE['udn'].update(state='ok',message=f'本轮 {n} 个县市、{town_n} 个乡镇有效回报')
+   MEDIA_DIAG['udn'].update(town_valid=town_n,city_detail_valid=city_n,city_detail_rejected=detail_errors)
+   if n or city_n or town_n:STATE['udn'].update(state='ok',message=f'本轮总览 {n}、县市详情 {city_n}、乡镇细分 {town_n} 个有效回报')
+   print('UDN CITY DETAIL',json.dumps({'valid':city_n,'rejected':detail_errors},ensure_ascii=False),flush=True)
    print('UDN TOWNS',town_n,flush=True)
   except Exception as e:
    print('UDN error',type(e).__name__,str(e)[:160],flush=True)
@@ -761,6 +781,7 @@ def poll_udn():
    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
   time.sleep(delay)
 VOCO_BASE='https://news.vocofm.com/voco-election-data.php?p='
+VOCO_MISMATCH_LOGGED=set()
 def voco_parse(doc,part):
  if doc.get('part')!=part or doc.get('stage') not in ('live','count','final','complete','completed') or doc.get('stale') is not False:raise ValueError('非有效开票数据')
  ts=stamp(doc['updatedAt']);out={};bad={}
@@ -787,7 +808,12 @@ def voco_parse(doc,part):
      key,g=matches[0]
      cands=[{'no':c[0],'name':c[1],'votes':c[3]} for c in race['c']]
      store(key,g,cands,race,'CEC')
-    except (ValueError,KeyError,TypeError,IndexError) as e:bad[str(e)]=bad.get(str(e),0)+1
+    except (ValueError,KeyError,TypeError,IndexError) as e:
+     bad[str(e)]=bad.get(str(e),0)+1
+     marker=(county,str(district))
+     if '号次/姓名不符' in str(e) and marker not in VOCO_MISMATCH_LOGGED and len(matches)==1:
+      VOCO_MISMATCH_LOGGED.add(marker)
+      print('VOCO roster mismatch',json.dumps({'district':key,'expected':[[r['number'],r.get('nameOriginal',r['name'])] for r in g],'observed':[[c[0],c[1]] for c in race['c'] if isinstance(c,list) and len(c)>=2]},ensure_ascii=False)[:3500],flush=True)
  return out,bad
 def poll_voco():
  while now()<END:
