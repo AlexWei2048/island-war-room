@@ -4,8 +4,8 @@ from pathlib import Path
 from html.parser import HTMLParser
 from urllib.parse import urlsplit,urljoin
 
-HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw']}
-LANDING={'ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
+HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw'],'gvm':['gvm.com.tw']}
+LANDING={'gvm':'https://event.gvm.com.tw/2026_rank/vote.html','ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
  return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[]))
@@ -29,12 +29,12 @@ class Assets(HTMLParser):
    if key in ('src','href','data-url','data-api') and v:self.urls.append(v)
 def hints(sid,base,body):
  p=Assets();p.feed(body)
- raw=p.urls+re.findall(r'''["']((?:https://|/|\./)[^"'<> \t\r\n]{1,260})["']''',body)
+ raw=p.urls+re.findall(r'''["']((?:https://|/|\./|\.\./|[\w-]+/)[^"'<> \t\r\n]{1,260})["']''',body)
  out=set()
  for v in raw:
   try:
    u=urljoin(base,v);parts=urlsplit(u)
-   if not allowed(sid,u) or parts.query or parts.fragment:continue
+   if not allowed(sid,u) or parts.fragment:continue
    if re.search(r'(?i)(?:\.json$|/api/|/(?:vote|election|count|result)[^/]*\.js$)',parts.path) and not re.search(r'(?i)analytics|tracking|advert|jquery',parts.path):out.add(u)
   except ValueError:continue
  return sorted(out)[:20]
@@ -61,7 +61,7 @@ def inspect_public(sid):
   except urllib.error.HTTPError as e:report.append({'url':u,'http':e.code})
   except Exception as e:report.append({'url':u,'error':type(e).__name__})
  # Read at most two public first-party scripts, favor application bundles.
- scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index',urlsplit(u).path)),u))[:2]
+ scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index',urlsplit(u).path)),u))[:4 if sid=='gvm' else 2]
  for u in scripts:
   try:
    b=get(sid,u);links.update(hints(sid,u,b));report.append({'script':u,'bytes':len(b)})

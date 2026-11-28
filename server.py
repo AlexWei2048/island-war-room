@@ -58,7 +58,8 @@ SOURCES={
 'cti':{'name':'中天新闻','url':'https://ctinews.com/','kind':'媒体'},
 'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
 'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
-'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'}}
+'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'},
+'gvm':{'name':'远见杂志','url':'https://event.gvm.com.tw/2026_rank/vote.html','kind':'媒体'}}
 STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
 DB=Path(os.environ.get('DB_PATH','/data/warroom.sqlite'));DB.parent.mkdir(parents=True,exist_ok=True)
 LOCK=threading.RLock()
