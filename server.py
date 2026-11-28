@@ -58,6 +58,7 @@ TOWN_PROBE_PAGES=town_probe_pages()
 DIRECTORY.update(historical_format_probes=len(TOWN_PROBE_PAGES))
 print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 SOURCES={
+'newtalk':{'name':'Newtalk新闻','url':'https://newtalk.tw/event/vote2026','kind':'中选会数据转引','interval':60},
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
 'pts':{'name':'公视','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'中选会数据转引','interval':60},
@@ -886,7 +887,48 @@ def poll_cna():
   STATE['cna']={**STATE['cna'],'state':'ok' if valid else 'waiting','message':f'本轮 {valid} 个县市有效回报；时间为采集时间','checked_at':checked,'provenance':'published_media'}
   print('CNA LIVE',json.dumps(MEDIA_DIAG['cna'],ensure_ascii=False),flush=True)
   time.sleep(delay)
+NEWTALK_FEED='https://backendapi.newtalk.tw/api/v1/elections/2026-local/mayors/results/all'
+def newtalk_parse(doc):
+ if doc.get('status') is not True:raise ValueError('媒体接口未成功')
+ result=doc['result'];meta=result['meta']
+ if meta.get('eventCode')!='2026-local' or meta.get('eventStatus') not in ('running','final'):raise ValueError('非正式开票状态')
+ cities=result['cities']
+ if not isinstance(cities,list) or len(cities)>22:raise ValueError('县市集合无效')
+ out={};bad={};seen=set()
+ for c in cities:
+  try:
+   code=str(c['areaCode']);key='mayor:'+code;g=MAYORS[key]
+   if c['contestCode']!='mayor-'+code or city_token(c['areaName']) not in (city_token(g[0].get('cityOriginal','')),city_token(g[0].get('cityDisplay',''))):raise ValueError('县市不符')
+   if key in seen:out.pop(key,None);raise ValueError('重复县市')
+   seen.add(key)
+   snapshot=c.get('snapshotId')
+   if c.get('isStale') is not False or c.get('health')!='healthy' or c.get('contestStatus') not in ('running','final') or snapshot is None or snapshot=='':raise ValueError('尚无有效快照')
+   ts=stamp(c['sourceUpdatedAt'])
+   opts=c['options']
+   if not isinstance(opts,list) or c['summary']['candidateCount']!=len(opts) or any(o.get('optionType')!='candidate' for o in opts):raise ValueError('名单结构不符')
+   votes=media_mayor_rows(g,opts,'ballotNumber','candidateName','votes')
+   out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished','upstream':'CEC','time_basis':'source'}
+  except (ValueError,TypeError,KeyError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
+def poll_newtalk():
+ while now()<END:
+  delay=60;checked=now().isoformat()
+  try:
+   doc=json.loads(media.get('newtalk',NEWTALK_FEED))
+   rows,bad=newtalk_parse(doc)
+   n=sum(save('newtalk',k,v)!='stale' for k,v in rows.items())
+   hint=doc['result']['meta'].get('recommendedPollSeconds')
+   if type(hint)==int and hint>0:delay=max(60,hint)
+   MEDIA_DIAG['newtalk']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':NEWTALK_FEED}
+   STATE['newtalk']={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished'}
+  except Exception as e:
+   if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None))
+   MEDIA_DIAG['newtalk']={'checked_at':checked,'state':'error','error':str(e)[:150],'url':NEWTALK_FEED}
+   STATE['newtalk']={**STATE['newtalk'],'state':'degraded','message':'接口异常，保留最后有效票数','checked_at':checked}
+  print('NEWTALK LIVE',json.dumps(MEDIA_DIAG['newtalk'],ensure_ascii=False),flush=True)
+  time.sleep(delay)
 def poll_media(sid):
+ if sid=='newtalk':return poll_newtalk()
  if sid=='cna':return poll_cna()
  if sid=='voco':return poll_voco()
  if sid=='udn':return poll_udn()
