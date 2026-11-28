@@ -1,5 +1,5 @@
 """Synthetic fixtures only: never sent to the public result API."""
-import os,tempfile,unittest,datetime
+import os,tempfile,unittest,datetime,json
 from unittest.mock import patch
 TMP=tempfile.TemporaryDirectory()
 os.environ['DB_PATH']=TMP.name+'/test.sqlite'
