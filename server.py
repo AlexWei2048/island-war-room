@@ -91,6 +91,7 @@ with connect() as db:
  db.execute('CREATE INDEX IF NOT EXISTS history ON snapshots(source,district,stamp)')
  db.execute('CREATE TABLE IF NOT EXISTS checks(source TEXT,district TEXT,checked TEXT,stamp TEXT,PRIMARY KEY(source,district))')
  db.execute('CREATE TABLE IF NOT EXISTS partial_tallies(source TEXT,district TEXT,stamp TEXT,payload TEXT,PRIMARY KEY(source,district))')
+ db.execute('CREATE TABLE IF NOT EXISTS news_calls(source TEXT,district TEXT,candidate TEXT,stamp TEXT,url TEXT,PRIMARY KEY(source,district,candidate))')
 CACHE_LOCK=threading.Lock()
 LATEST_CACHE={'at':0,'payload':None,'json':None,'gzip':None}
 STATIC={}
@@ -1049,6 +1050,69 @@ def cna_parse(raw,county,observed):
   cands.append({'number':whole(val(0)),'name':val(1),'votes':whole(val(3))})
  votes=media_mayor_rows(group,cands,'number','name','votes')
  return key,{'as_of':stamp(observed),'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'observed'}
+CNA_CALL_URL='https://www.cna.com.tw/news/aipl/202611285005.aspx'
+class CNACallSections(HTMLParser):
+ def __init__(self):
+  super().__init__(convert_charrefs=True);self.heading=None;self.sections=[];self.current=None
+ def handle_starttag(self,tag,attrs):
+  if tag=='h2':self.heading=[]
+  if tag in ('script','style'):self.hidden=getattr(self,'hidden',0)+1
+ def handle_endtag(self,tag):
+  if tag=='h2' and self.heading is not None:
+   self.current=[''.join(self.heading).strip(),[]];self.sections.append(self.current);self.heading=None
+  if tag in ('script','style'):self.hidden=max(0,getattr(self,'hidden',0)-1)
+ def handle_data(self,data):
+  if getattr(self,'hidden',0):return
+  if self.heading is not None:self.heading.append(data)
+  elif self.current is not None and data.strip():self.current[1].append(data.strip())
+def cna_call_parse(body):
+ if '2026/11/28' not in body or '九合一' not in body:raise ValueError('中央社文章日期/类别不符')
+ p=CNACallSections();p.feed(body)
+ by_city={}
+ for key,g in MAYORS.items():
+  for name in (g[0].get('cityOriginal',''),g[0].get('cityDisplay','')):
+   if name:by_city[city_token(name)]=key
+ seen=set();out={}
+ for heading,chunks in p.sections:
+  key=by_city.get(city_token(heading))
+  if not key:continue
+  if key in seen:raise ValueError('中央社县市标题重复')
+  seen.add(key)
+  # Only the explicit self-declaration label, not biographies, leads or headline mentions.
+  flags=[i for i,t in enumerate(chunks) if re.fullmatch(r'自行宣布當選(?:[（(][^）)]{1,30}[）)])?',t)]
+  if not flags:continue
+  if len(flags)!=1:raise ValueError('中央社当选标签重复')
+  before={candidate_name_token(t) for t in chunks[:flags[0]]}
+  matches=[r for r in MAYORS[key] if candidate_name_token(r.get('nameOriginal',r['name'])) in before]
+  if len(matches)!=1:raise ValueError('中央社宣布当选姓名不唯一 '+key)
+  out[key]=matches[0]['id']
+ if seen!=set(MAYORS):raise ValueError('中央社县市名单不完整 '+str(len(seen)))
+ return out
+def save_cna_calls(calls,observed):
+ # Independent of vote totals: even a county with no numeric snapshot may have a reported declaration.
+ with LOCK,connect() as db:
+  db.execute("DELETE FROM news_calls WHERE source='cna'")
+  db.executemany('INSERT INTO news_calls VALUES(?,?,?,?,?)',[('cna',key,rid,observed,CNA_CALL_URL) for key,rid in calls.items()])
+def poll_cna_calls():
+ # Seed only the four declarations verified in CNA's 18:20 article, without inventing vote counts.
+ seed={'mayor:10017':'謝國樑','mayor:10005':'鍾東錦','mayor:09020':'陳玉珍','mayor:09007':'王忠銘'}
+ with LOCK,connect() as db:
+  if not db.execute("SELECT 1 FROM news_calls WHERE source='cna' LIMIT 1").fetchone():
+   for key,name in seed.items():
+    matches=[r for r in MAYORS[key] if candidate_name_token(r.get('nameOriginal',r['name']))==candidate_name_token(name)]
+    if len(matches)==1:db.execute('INSERT OR IGNORE INTO news_calls VALUES(?,?,?,?,?)',('cna',key,matches[0]['id'],'2026-11-28T18:20:00+08:00',CNA_CALL_URL))
+ while now()<END:
+  delay=60
+  try:
+   calls=cna_call_parse(media.get('cna',CNA_CALL_URL))
+   # A valid complete page can retract earlier declarations; avoid replacing
+   # a populated page with a wholly empty cached pre-count response.
+   if calls:save_cna_calls(calls,now().isoformat())
+   print('CNA CALLS',json.dumps({'valid':len(calls),'districts':list(calls),'url':CNA_CALL_URL},ensure_ascii=False),flush=True)
+  except Exception as e:
+   print('CNA CALLS error',type(e).__name__,str(e)[:180],flush=True)
+   if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None))
+  time.sleep(delay)
 def poll_cna():
  cursor=0;failures=0;counties=list(CNA_GIDS)
  while now()<END:
@@ -1271,6 +1335,7 @@ def latest_uncached():
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
   checks={(s,d):(checked,stamp) for s,d,checked,stamp in db.execute('SELECT source,district,checked,stamp FROM checks')}
   partials=db.execute('SELECT source,district,payload FROM partial_tallies').fetchall()
+  calls=db.execute('SELECT source,district,candidate,stamp,url FROM news_calls').fetchall()
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
  for s,d,p in items:
   if s in result and d in GROUP:
@@ -1279,6 +1344,8 @@ def latest_uncached():
    result[s]['data'][d]=item
  for sid,d,p in partials:
   if sid in result and d in GROUP:result[sid].setdefault('partial_data',{})[d]=json.loads(p)
+ for sid,d,rid,ts,url in calls:
+  if sid in result and d in GROUP:result[sid].setdefault('news_calls',{}).setdefault(d,{})[rid]={'as_of':ts,'url':url,'kind':'self_declared'}
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  result['cec']['preflight']=dict(PREFLIGHT)
  result['cec']['collector_failures']=dict(POLL_ERRORS)
@@ -1402,6 +1469,7 @@ if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
  start_worker('kaivote',poll_kaivote)
  start_worker('pts',poll_pts)
+ start_worker('cna-calls',poll_cna_calls)
  start_worker('ltn-cities',poll_ltn_cities)
  for sid in media.HOSTS:start_worker('media:'+sid,poll_media,(sid,))
  for category in ('mayor','council','mayor-town','town'):start_worker(category,poll_category,(category,))
