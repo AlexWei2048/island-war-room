@@ -1586,6 +1586,7 @@ class Handler(BaseHTTPRequestHandler):
    path=ROOT/u.path.lstrip('/')
    if path.is_file():return self.reply(path.read_bytes(),cache='public, max-age=3600')
    return self.reply({'error':'not found'},status=404)
+  if u.path=='/party-emblems.js':return self.reply((ROOT/'party-emblems.js').read_bytes(),'application/javascript; charset=utf-8',cache='public, max-age=3600')
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
