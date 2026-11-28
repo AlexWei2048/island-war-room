@@ -90,6 +90,7 @@ with connect() as db:
  db.execute('CREATE TABLE IF NOT EXISTS snapshots(source TEXT,district TEXT,stamp TEXT,observed TEXT,digest TEXT,payload TEXT,PRIMARY KEY(source,district,stamp,digest))')
  db.execute('CREATE INDEX IF NOT EXISTS history ON snapshots(source,district,stamp)')
  db.execute('CREATE TABLE IF NOT EXISTS checks(source TEXT,district TEXT,checked TEXT,stamp TEXT,PRIMARY KEY(source,district))')
+ db.execute('CREATE TABLE IF NOT EXISTS partial_tallies(source TEXT,district TEXT,stamp TEXT,payload TEXT,PRIMARY KEY(source,district))')
 CACHE_LOCK=threading.Lock()
 LATEST_CACHE={'at':0,'payload':None,'json':None,'gzip':None}
 STATIC={}
@@ -608,6 +609,40 @@ def ltn_stamp(value):
  if re.fullmatch(r'\d{10}',t):t='2026-'+t[:2]+'-'+t[2:4]+'T'+t[4:6]+':'+t[6:8]+':'+t[8:10]+'+08:00'
  elif re.fullmatch(r'\d{14}',t):t=t[:4]+'-'+t[4:6]+'-'+t[6:8]+'T'+t[8:10]+':'+t[10:12]+':'+t[12:14]+'+08:00'
  return stamp(t)
+def ltn_partial_rows(cands,g,vote_key,observed,time_key=None):
+ # Never fill missing candidates or combine partial snapshots across times.
+ expected={r['number']:r for r in g};rows={};times={};seen=set()
+ if not isinstance(cands,list):raise ValueError('候选人集合无效')
+ for c in cands:
+  no=number(c['Number']);r=expected.get(no)
+  if not r or no in seen or candidate_name_token(c['Name'])!=candidate_name_token(r.get('nameOriginal',r['name'])):raise ValueError('候选人不符')
+  seen.add(no)
+  try:
+   v=number(c.get(vote_key))
+   t=ltn_stamp(c[time_key]) if time_key else stamp(observed)
+  except (ValueError,KeyError,TypeError):continue
+  rows[r['id']]=v;times[r['id']]=t
+ if not rows or not any(rows.values()) or len(rows)==len(g):return None
+ return {'as_of':max(times.values()),'rows':rows,'candidate_times':times,'expected':len(g),'partial':True,'provenance':'published_media','upstream':'LTN relay','time_basis':'source' if time_key else 'observed'}
+def save_partial(source,key,p):
+ if not p:return False
+ with LOCK,connect() as db:
+  prev=db.execute('SELECT stamp,payload FROM partial_tallies WHERE source=? AND district=?',(source,key)).fetchone()
+  if prev:
+   if prev[0]>p['as_of']:return False
+   # An unchanged feed without publisher timestamps cannot imply new votes.
+   old=json.loads(prev[1])
+   if p['time_basis']=='observed' and p['rows']==old['rows']:return True
+  db.execute('INSERT INTO partial_tallies VALUES(?,?,?,?) ON CONFLICT(source,district) DO UPDATE SET stamp=excluded.stamp,payload=excluded.payload',(source,key,p['as_of'],json.dumps(p,ensure_ascii=False)))
+ return True
+def ltn_collect_partials(doc,sid):
+ n=0
+ for code,cands in doc.get('data',{}).items():
+  try:
+   key='mayor:'+LTN_CODES[int(code)];g=MAYORS[key]
+   n+=save_partial(sid,key,ltn_partial_rows(cands,g,'tvNum',now().isoformat(),'tvTime'))
+  except (ValueError,KeyError,TypeError):continue
+ return n
 def ltn_parse(doc,sid):
  out={};bad={};data=doc['data']
  if not isinstance(data,dict):raise ValueError('县市集合无效')
@@ -642,6 +677,12 @@ def poll_ltn_cities():
     url='https://vote2-dot-ltn-election.de.r.appspot.com/outer/mayorVote_1_'+str(code)+'.txt'
     doc=json.loads(media.get('ltn',url))
     key,rows=ltn_city_parse(doc,code)
+    for sid in ('tvbs','setn'):
+     if sid in rows:continue
+     try:
+      cands=[{**c,'_votes':c.get('votes',{}).get(LTN_CHANNELS[sid])} for c in doc['data']['candidates']]
+      save_partial(sid,key,ltn_partial_rows(cands,MAYORS[key],'_votes',now().isoformat()))
+     except (ValueError,KeyError,TypeError):pass
     for sid,p in rows.items():
      if save(sid,key,p)!='stale':counts[sid]=counts.get(sid,0)+1
    except Exception as e:
@@ -657,8 +698,9 @@ def poll_published_media(sid):
   try:
    raw=media.get(sid,url);doc=json.loads(raw.lstrip('\ufeff'))
    rows,bad=ebc_parse(doc) if sid=='ebc' else ltn_parse(doc,sid)
+   partial_n=ltn_collect_partials(doc,sid) if sid in ('tvbs','setn') else 0
    n=sum(save(sid,k,v)!='stale' for k,v in rows.items());checked=now().isoformat()
-   MEDIA_DIAG[sid]={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':url}
+   MEDIA_DIAG[sid]={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':url,'partial_valid':partial_n}
    STATE[sid]={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished' if sid=='ltn' else 'independent'}
    print('LIVE MEDIA',sid,json.dumps(MEDIA_DIAG[sid],ensure_ascii=False),flush=True)
   except Exception as e:
@@ -1014,12 +1056,15 @@ def latest_uncached():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
   checks={(s,d):(checked,stamp) for s,d,checked,stamp in db.execute('SELECT source,district,checked,stamp FROM checks')}
+  partials=db.execute('SELECT source,district,payload FROM partial_tallies').fetchall()
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
  for s,d,p in items:
   if s in result and d in GROUP:
    item=json.loads(p)
    if (s,d) in checks:item['checked_at'],item['source_updated_at']=checks[s,d]
    result[s]['data'][d]=item
+ for sid,d,p in partials:
+  if sid in result and d in GROUP:result[sid].setdefault('partial_data',{})[d]=json.loads(p)
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  result['cec']['preflight']=dict(PREFLIGHT)
  result['cec']['collector_failures']=dict(POLL_ERRORS)
