@@ -201,14 +201,16 @@ class CollectorTests(unittest.TestCase):
   result=s.coverage_audit([('cec',g,json.dumps(valid)),('udn',g,json.dumps(different)),('kaivote',g,json.dumps({'rows':{},'sent':2,'total':2}))])
   self.assertEqual(result['cec']['mayor']['reported'],1)
   self.assertEqual(result['cec']['mayor']['complete'],1)
-  self.assertEqual(result['udn']['mayor']['different'][0]['id'],g)
-  self.assertEqual(result['kaivote']['mayor']['reported'],0)
+  self.assertEqual(set(result),{'cec'})
+  self.assertEqual(set(s.SOURCES),{'cec'})
   self.assertEqual(result['cec']['mayor-town']['total'],368)
   self.assertEqual(result['cec']['council']['total'],221)
   self.assertEqual(result['cec']['town']['total'],204)
   result=s.coverage_audit([('cec',g,json.dumps({**valid,'sent':1})),('udn',g,json.dumps(valid))])
-  self.assertEqual(result['udn']['mayor']['same'],0)
-  self.assertEqual(result['udn']['mayor']['awaiting_official'],1)
+  self.assertEqual(set(result),{'cec'})
+  self.assertEqual(result['cec']['mayor']['reported'],1)
+  self.assertEqual(result['cec']['mayor']['complete'],0)
+  self.assertEqual(set(s.latest_uncached()['sources']),{'cec'})
  def test_online_backup_integrity(self):
   from pathlib import Path
   import sqlite3
