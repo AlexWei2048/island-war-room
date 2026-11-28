@@ -20,6 +20,26 @@ ROSTER=json.loads((ROOT/'roster.json').read_text())
 GROUP={}
 for r in ROSTER: GROUP.setdefault(r['districtId'],[]).append(r)
 MAYORS={k:v for k,v in GROUP.items() if v[0]['category']=='mayor'}
+# Geographical breakdowns of county mayor elections: NOT township mayor elections.
+# Only use codes from a documented CEC menu and verify against the local map.
+def build_mayor_towns():
+ data=json.loads((ROOT/'mayor-town-pages.json').read_text())
+ out={};missing=[]
+ for c in data['counties']:
+  code=c['code'];parent=MAYORS.get('mayor:'+code)
+  if not parent:missing.append(code);continue
+  geometry=json.loads((ROOT/'maps'/f'{code}.json').read_text())
+  names={f['id'].split(':')[-1]:f['name'] for f in geometry['town']}
+  for town in c['towns']:
+   tc=town['code'];gid=code+tc
+   if not re.fullmatch(r'\d{3}',tc) or gid not in names:
+    missing.append(gid);continue
+   key='mayor-town:'+code+':'+tc
+   page='TC/'+code+'00'+tc+'0000000.html'
+   out[key]=[{**r,'category':'mayor-town','page':page,'townOriginal':town['name'],'cecCityOriginal':c['name'],'townDisplay':names[gid],'mapId':'township:'+code+':'+gid,'parentDistrict':'mayor:'+code} for r in parent]
+ return out,missing
+MAYOR_TOWNS,MAYOR_TOWN_UNMATCHED=build_mayor_towns()
+print('CEC configured mayor-town geographic pages',len(MAYOR_TOWNS),'unmatched',MAYOR_TOWN_UNMATCHED,flush=True)
 SOURCES={
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
@@ -92,11 +112,18 @@ def cec_parse(body,group):
  title_match=re.search(r'<b\b[^>]*>(.*?)</b>',body,re.I|re.S)
  if title_match:
   title=norm(re.sub(r'<[^>]*>','',title_match.group(1))).replace('縣','县').replace('區','区').replace('鄉','乡').replace('鎮','镇')
-  city=norm(group[0].get('cityDisplay','')).replace('縣','县').replace('區','区')
+  city=norm(group[0].get('cecCityOriginal') or group[0].get('cityOriginal') or group[0].get('cityDisplay','')).replace('縣','县').replace('區','区')
+  city=city.translate(str.maketrans({'東':'东','蘭':'兰','蓮':'莲','義':'义','雲':'云','縣':'县','門':'门','連':'连','澎':'澎'}));title=title.translate(str.maketrans({'東':'东','蘭':'兰','蓮':'莲','義':'义','雲':'云','縣':'县','門':'门','連':'连','澎':'澎'}))
   if city and '候選人得票數' in title and city not in title:raise ValueError('计票页面县市不符')
   cat=group[0].get('category')
   if '候選人得票數' in title and cat=='mayor' and not any(x in title for x in ('市長選舉','县長選舉')):raise ValueError('计票页面类别不符')
   if '候選人得票數' in title and cat=='council' and '議員選舉' not in title:raise ValueError('计票页面类别不符')
+  if cat=='mayor' and '候選人在' in title:raise ValueError('县市长总票页面误返回乡镇数据')
+  if cat=='mayor-town':
+   raw=norm(re.sub(r'<[^>]*>','',title_match.group(1)))
+   expected_town=norm(group[0]['townOriginal'])
+   if not city or city not in title or not any(x in title for x in ('市長選舉','县長選舉')) or '候選人' not in raw or expected_town not in raw:raise ValueError('县市长乡镇计票页面地区/类别不符')
+ elif group[0].get('category')=='mayor-town':raise ValueError('乡镇计票页面缺少标题')
 
  mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
  if not mt:raise ValueError('没有来源更新时间')
@@ -135,11 +162,12 @@ def save(source,district,p):
  with LOCK,connect() as db:
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
   last_check=db.execute('SELECT stamp FROM checks WHERE source=? AND district=?',(source,district)).fetchone()
-  if (prev and prev[0]>p['as_of']) or (last_check and last_check[0]>p['as_of']):return
+  if (prev and prev[0]>p['as_of']) or (last_check and last_check[0]>p['as_of']):return 'stale'
   checked=now().isoformat()
   db.execute('INSERT INTO checks VALUES(?,?,?,?) ON CONFLICT(source,district) DO UPDATE SET checked=excluded.checked,stamp=MAX(checks.stamp,excluded.stamp)',(source,district,checked,p['as_of']))
-  if prev and prev[1]==digest:return
+  if prev and prev[1]==digest:return 'unchanged'
   db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(source,district,p['as_of'],checked,digest,json.dumps(p,ensure_ascii=False)))
+  return 'saved'
 # Rotate pending probes so a single late district cannot block other returns.
 CURSORS={}
 READY=set()
@@ -154,14 +182,14 @@ def select_batch(category,items,limit):
  CURSORS[category]=(offset+n)%len(items)
  return batch
 def collect_category(category):
- items=[(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
+ items=list(MAYOR_TOWNS.items()) if category=='mayor-town' else [(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
  if not items:return 0
  def one(item):
   district,g=item
   try:
    data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g)
-   save('cec',district,data)
-   return 'ok'
+   outcome=save('cec',district,data)
+   return 'stale' if outcome=='stale' else 'ok'
   except urllib.error.HTTPError as e:return 'http_'+str(e.code)
   except (TimeoutError,urllib.error.URLError):return 'network'
   except ValueError as e:
@@ -170,7 +198,7 @@ def collect_category(category):
    print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
    return 'error'
  # Small rotating probes until a valid result arrives. Then bounded batches.
- limit=(22 if category=='mayor' else 36) if category in READY else 6
+ limit=(18 if category=='mayor-town' else 22 if category=='mayor' else 36) if category in READY else 6
  # Preserve rotating fairness; prioritize unfinished races after the first validated cycle.
  if category in READY:
   with connect() as db:
@@ -182,7 +210,7 @@ def collect_category(category):
    batch=select_batch(category+':active',active,limit-n)+select_batch(category+':done',done,n)
   else:batch=select_batch(category,items,limit)
  else:batch=select_batch(category,items,limit)
- with ThreadPoolExecutor(max_workers=3) as ex: outcomes=list(ex.map(one,batch))
+ with ThreadPoolExecutor(max_workers=1 if category=='mayor-town' else 3) as ex: outcomes=list(ex.map(one,batch))
  count=outcomes.count('ok')
  if count:READY.add(category)
  observed=now().isoformat()
@@ -208,10 +236,14 @@ def preflight():
   if delay<=0:break
   time.sleep(min(300,max(1,delay)))
 def poll_category(category):
- while now()<START:time.sleep(min(15,max(1,(START-now()).total_seconds())))
+ start=START+datetime.timedelta(minutes=3) if category=='mayor-town' else START
+ while now()<start:time.sleep(min(15,max(1,(start-now()).total_seconds())))
  failures=0
  while now()<END:
   try:
+   # Give official county/council collectors priority if upstream is rate-limiting.
+   if category=='mayor-town' and any(k in COLLECTION.get(c,{}).get('outcomes',{}) for c in ('mayor','council') for k in ('http_429','http_503')):
+    time.sleep(120);continue
    count=collect_category(category);diagnostic=COLLECTION.get(category,{})
    failures=0 if count else failures+1
    POLL_ERRORS[category]=failures
@@ -224,7 +256,8 @@ def poll_category(category):
   if diag.get('districts',0)>0 and diag.get('complete')==diag['districts']:delay=300
   elif now()>=datetime.datetime(2026,11,29,12,tzinfo=TZ):delay=300
   elif failures:delay=min(300,30*2**min(3,failures-1))
-  else:delay=45 if category=='mayor' else 20
+  else:delay=60 if category=='mayor-town' else 45 if category=='mayor' else 20
+  if category=='mayor-town':delay=max(delay,60)
   # Respect overload signals and never hammer an unavailable upstream.
   if any(k in diag.get('outcomes',{}) for k in ('http_429','http_503','http_403')):delay=max(delay,90)
   time.sleep(delay)
@@ -235,13 +268,14 @@ def latest_uncached():
   checks={(s,d):(checked,stamp) for s,d,checked,stamp in db.execute('SELECT source,district,checked,stamp FROM checks')}
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
  for s,d,p in items:
-  if s in result:
+  if s in result and d in GROUP:
    item=json.loads(p)
    if (s,d) in checks:item['checked_at'],item['source_updated_at']=checks[s,d]
    result[s]['data'][d]=item
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  result['cec']['preflight']=dict(PREFLIGHT)
  result['cec']['collector_failures']=dict(POLL_ERRORS)
+ result['cec']['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':COLLECTION.get('mayor-town',{}).get('covered',0)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
  return {'server_time':now().isoformat(),'sources':result}
 def latest():
@@ -249,6 +283,23 @@ def latest():
   if LATEST_CACHE['payload'] is None or time.monotonic()-LATEST_CACHE['at']>=3:
    LATEST_CACHE.update(at=time.monotonic(),payload=latest_uncached())
   return LATEST_CACHE['payload']
+def mayor_town_latest(county):
+ parent='mayor:'+county
+ keys={k:g for k,g in MAYOR_TOWNS.items() if g[0]['parentDistrict']==parent}
+ if parent not in MAYORS:raise ValueError('unknown county')
+ with connect() as db:
+  rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' AND district LIKE ? GROUP BY district) a ON s.rowid=a.id",('mayor-town:'+county+':%',)).fetchall()
+  checks={d:(c,s) for d,c,s in db.execute("SELECT district,checked,stamp FROM checks WHERE source='cec' AND district LIKE ?",('mayor-town:'+county+':%',))}
+ out={}
+ for key,body in rows:
+  if key not in keys:continue
+  item=json.loads(body);g=keys[key][0]
+  item.update(name=g['townDisplay'],map_id=g['mapId'],parent_district=parent)
+  if key in checks:item['checked_at'],item['source_updated_at']=checks[key]
+  # No local mayor winner status: these are geographical subdivisions only.
+  item.pop('marks',None);item.pop('marks_available',None)
+  out[g['mapId']]=item
+ return {'source':'cec','category':'mayor-town','county':county,'configured':len(keys),'validated':len(out),'data':out}
 class Handler(BaseHTTPRequestHandler):
  def reply(self,obj,typ='application/json; charset=utf-8',status=200,cache='no-store'):
   b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()
@@ -264,6 +315,10 @@ class Handler(BaseHTTPRequestHandler):
   if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER),'collectors':{k:v.is_alive() for k,v in THREADS.items()},'collection':COLLECTION.copy()})
   if u.path=='/api/latest':return self.reply(latest())
   if u.path=='/api/roster':return self.reply(ROSTER_PUBLIC,cache='public, max-age=300')
+  if u.path=='/api/mayor-towns':
+   county=q.get('county',[''])[0]
+   if not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS:return self.reply({'error':'invalid county'},status=400)
+   return self.reply(mayor_town_latest(county))
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]
    if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)
@@ -278,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
- for category in ('mayor','council'):
+ for category in ('mayor','council','mayor-town'):
   th=threading.Thread(target=poll_category,args=(category,),daemon=True)
   THREADS[category]=th;th.start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

@@ -70,4 +70,27 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual((result['sent'],result['total'],result['rows'],result['marks']),(1234,1234,{'a':9123},{'a':'●'}))
    for bad in (page.replace('臺北市','新北市'),page.replace('議員選舉','市長選舉')):
     with self.assertRaises(ValueError):s.cec_parse(bad,g)
+ def test_mayor_town_mapping(self):
+  self.assertGreater(len(s.MAYOR_TOWNS),350)
+  self.assertNotIn('mayor-town:63000:010',s.GROUP)
+  g=s.MAYOR_TOWNS['mayor-town:63000:010']
+  self.assertEqual(g[0]['page'],'TC/63000000100000000.html')
+  self.assertEqual(g[0]['mapId'],'township:63000:63000010')
+  self.assertEqual({x['id'] for x in g},{x['id'] for x in s.MAYORS['mayor:63000']})
+ def test_subdivision_title(self):
+  g=[{'number':1,'name':'甲','id':'a','category':'mayor-town','cityDisplay':'屏东县','townOriginal':'屏東市'}]
+  html='<b>屏東縣 縣長選舉 候選人在 屏東市得票數</b><p>資料更新時間: 11/28 16:05:00</p><p>已送/應送: 1/2</p><table><tr><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>1</td><td>甲</td><td>99</td></tr></table>'
+  # Original city name is needed: simplified 東 must match source 東.
+  g[0]['cityDisplay']='屏東县'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(html,g)['rows'],{'a':99})
+   with self.assertRaises(ValueError):s.cec_parse(html.replace('屏東市得票數','潮州鎮得票數'),g)
+   with self.assertRaises(ValueError):s.cec_parse(html,[{**g[0],'category':'mayor'}])
+ def test_subdivision_isolation(self):
+  key='mayor-town:63000:010'
+  s.save('cec',key,{'as_of':'2026-11-28T16:05:00+08:00','sent':1,'total':2,'rows':{'a':99},'marks':{'a':'◎'}})
+  self.assertNotIn(key,s.latest_uncached()['sources']['cec']['data'])
+  r=s.mayor_town_latest('63000')['data']['township:63000:63000010']
+  self.assertEqual(r['rows'],{'a':99})
+  self.assertNotIn('marks',r)
 if __name__=='__main__':unittest.main()
