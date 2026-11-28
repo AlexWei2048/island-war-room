@@ -4,7 +4,7 @@ from pathlib import Path
 from html.parser import HTMLParser
 from urllib.parse import urlsplit,urljoin
 
-HOSTS={'yahoo':['tw.news.yahoo.com'],'newtalk':['newtalk.tw'],'voco':['vocofm.com'],'rti':['rti.org.tw'],'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw'],'gvm':['gvm.com.tw']}
+HOSTS={'yahoo':['tw.news.yahoo.com','s.yimg.com'],'newtalk':['newtalk.tw'],'voco':['vocofm.com'],'rti':['rti.org.tw'],'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw'],'gvm':['gvm.com.tw']}
 LANDING={'yahoo':'https://tw.news.yahoo.com/topic/2026election/','newtalk':'https://newtalk.tw/event/vote2026','voco':'https://news.vocofm.com/2026-election/','rti':'https://election2026.rti.org.tw/results.html','gvm':'https://event.gvm.com.tw/2026_rank/vote.html','ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/live?region=%E5%85%AD%E9%83%BD&tab=mayor','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'yahoo':['https://tw.news.yahoo.com/topic/2026election'],'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171','https://imgcdn.cna.com.tw/embed/2026election/assets/sheets-api.js'],'cti':['https://ctinews.com/election/live/map/mayor/63000','https://ctinews.com/election/live/map/councilor/67000/11'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
+PROBES={'yahoo':['https://s.yimg.com/cv/apiv2/twnews/Utility_Formal_v16.3.14_embed.html'],'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171','https://imgcdn.cna.com.tw/embed/2026election/assets/sheets-api.js'],'cti':['https://ctinews.com/election/live/map/mayor/63000','https://ctinews.com/election/live/map/councilor/67000/11'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -64,6 +64,10 @@ def inspect_public(sid):
     if sid in ('ltn','udn','voco','rti') and parser.script_data:item['script_data']=parser.script_data[:12]
     if sid in ('udn','voco','rti','knews','cti','gvm','cna'):
      item['data_hints']=[line.strip()[:500] for line in b.splitlines() if re.search(r'(?i)(?:data-(?:api|url|endpoint)|\.json|vote2026.*(?:api|result|data))',line)][:18]
+    if sid=='yahoo' and 'Utility_Formal' in u:
+     item['embed_scripts']=[urljoin(u,v) for v in parser.urls if '.js' in v][:30]
+     item['embed_head']=b[:2500]
+     item['feed_context']=[b[max(0,m.start()-160):m.end()+300] for m in re.finditer(r'(?i)fetch\(|axios|\.json|\.csv|google|spreadsheet|apiUrl|dataUrl|voteData|票數|中選會',b)][:60]
     if sid=='yahoo':
      # Inspect public embeds and structured data without following unverified domains.
      item['public_embeds']=[{'tag':m[0][:900]} for m in re.finditer(r'<(?:iframe|embed|object)\b[^>]+>',b,re.I)][:24]
