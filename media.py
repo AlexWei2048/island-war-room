@@ -8,7 +8,7 @@ HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvne
 LANDING={'gvm':'https://event.gvm.com.tw/2026_rank/vote.html','ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
- return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[]))
+ return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and (any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[])) or (sid=='ebc' and host=='s3-ap-northeast-1.amazonaws.com' and u.path=='/img.news.ebc.net.tw/vote2026/vote2026.json'))
 class Redirect(urllib.request.HTTPRedirectHandler):
  def __init__(self,sid):self.sid=sid
  def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -23,8 +23,10 @@ def get(sid,url):
   if len(data)>3_000_000:raise ValueError('响应过大')
   return data.decode(r.headers.get_content_charset() or 'utf-8-sig')
 class Assets(HTMLParser):
- def __init__(self):super().__init__(convert_charrefs=True);self.urls=[]
+ def __init__(self):super().__init__(convert_charrefs=True);self.urls=[];self.script_data=[]
  def handle_starttag(self,tag,attrs):
+  a=dict(attrs)
+  if tag=='script' and a.get('data-url'):self.script_data.append({k:v for k,v in attrs if k=='src' or k.startswith('data-')})
   for key,v in attrs:
    if key in ('src','href','data-url','data-api','data-src','data-endpoint') and v:self.urls.append(v)
 def hints(sid,base,body):
@@ -39,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://2026vote.ebc.net.tw/vote.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
+PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -56,6 +58,7 @@ def inspect_public(sid):
     j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__);item['sample']=json_shape(j)
    except ValueError:
     parser=Assets();parser.feed(b)
+    if sid=='ltn' and parser.script_data:item['script_data']=parser.script_data[:12]
     for v in parser.urls:
      try:
       x=urljoin(u,v);a=urlsplit(x)
@@ -76,6 +79,7 @@ def inspect_public(sid):
     links.update(hints(sid,LANDING[sid],b))
     candidates=[line.strip()[:450] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
     item['request_expressions']=candidates[:15]
+    if sid=='ebc':item['vote_script']=b[:10000]
     for raw in re.findall(r'''["']([^"'<> \t\r\n]{1,200}\.json(?:\?[^"'<> \t\r\n]{0,100})?)["']''',b):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)
