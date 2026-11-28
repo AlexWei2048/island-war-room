@@ -8,7 +8,7 @@ HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvne
 LANDING={'gvm':'https://event.gvm.com.tw/2026_rank/vote.html','ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
- return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and (any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[])) or (sid=='ebc' and host=='s3-ap-northeast-1.amazonaws.com' and u.path=='/img.news.ebc.net.tw/vote2026/vote2026.json') or (sid in ('ltn','setn','tvbs') and host=='vote2-dot-ltn-election.de.r.appspot.com' and u.path in ('/outer/tvVote_1_SET.txt','/outer/tvVote_1_TVBS.txt','/outer/tvVote_1_CEC.txt')))
+ return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and (any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[])) or (sid=='ebc' and host=='s3-ap-northeast-1.amazonaws.com' and u.path=='/img.news.ebc.net.tw/vote2026/vote2026.json') or (sid in ('ltn','setn','tvbs') and host=='vote2-dot-ltn-election.de.r.appspot.com' and (u.path in ('/outer/tvVote_1_SET.txt','/outer/tvVote_1_TVBS.txt','/outer/tvVote_1_CEC.txt') or (sid=='ltn' and re.fullmatch(r'/outer/mayorVote_1_(?:[2-7]|1[0-9]|2[0-5])\.txt',u.path)))))
 class Redirect(urllib.request.HTTPRedirectHandler):
  def __init__(self,sid):self.sid=sid
  def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
+PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -83,7 +83,7 @@ def inspect_public(sid):
     candidates=[line.strip()[:450] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
     item['request_expressions']=candidates[:15]
     if sid=='udn':
-     item['request_context']=[b[max(0,m.start()-100):m.end()+180] for m in re.finditer(r'(?i)fetch\s*\(|\.json|https?://|XMLHttpRequest',b)][:30]
+     item['request_context']=[b[max(0,m.start()-180):m.end()+550] for m in re.finditer(r'VITE_API|function C\(|votecounting\.json|function z\(',b)][:14]
     if sid=='ltn' and 'realtime-tv.js' in u:item['tv_script']=b[:8500]
     if sid=='ltn' and 'realtime-mayor.js' in u:item['mayor_script']=b[:7000]
     for raw in re.findall(r'''["']([^"'<> \t\r\n]{1,200}\.json(?:\?[^"'<> \t\r\n]{0,100})?)["']''',b):

@@ -611,6 +611,36 @@ def ltn_parse(doc,sid):
    out[key]={'as_of':max(times),'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished' if sid=='ltn' else 'independent'}
   except (ValueError,KeyError,TypeError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
+def ltn_city_parse(doc,code):
+ data=doc['data'];ts=ltn_stamp(data['CT_Time']);key='mayor:'+LTN_CODES[code];g=MAYORS[key]
+ out={}
+ for sid,ch in LTN_CHANNELS.items():
+  try:
+   cands=[{**c,'_votes':c.get('votes',{}).get(ch)} for c in data['candidates']]
+   votes=media_mayor_rows(g,cands,'Number','Name','_votes')
+   out[sid]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished' if sid=='ltn' else 'independent'}
+  except (ValueError,TypeError,KeyError):continue
+ return key,out
+def poll_ltn_cities():
+ codes=list(LTN_CODES);cursor=0
+ while now()<END:
+  # Shared city endpoint carries all three channels; one bounded rotation, not
+  # three separate fetches. Never substitute zero for missing candidate returns.
+  counts={};errors={};delay=30
+  for _ in range(4):
+   code=codes[cursor%len(codes)];cursor+=1
+   try:
+    url='https://vote2-dot-ltn-election.de.r.appspot.com/outer/mayorVote_1_'+str(code)+'.txt'
+    doc=json.loads(media.get('ltn',url))
+    key,rows=ltn_city_parse(doc,code)
+    for sid,p in rows.items():
+     if save(sid,key,p)!='stale':counts[sid]=counts.get(sid,0)+1
+   except Exception as e:
+    name=type(e).__name__;errors[name]=errors.get(name,0)+1
+    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):
+     delay=retry_delay(e.headers.get('Retry-After') if e.headers else None);break
+  print('LTN CITY',json.dumps({'valid':counts,'errors':errors,'cursor':cursor},ensure_ascii=False),flush=True)
+  time.sleep(delay)
 def poll_published_media(sid):
  url=EBC_FEED if sid=='ebc' else 'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_'+LTN_CHANNELS[sid]+'.txt'
  while now()<END:
@@ -761,6 +791,7 @@ if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
  th=threading.Thread(target=poll_kaivote,daemon=True);THREADS['kaivote']=th;th.start()
  th=threading.Thread(target=poll_pts,daemon=True);THREADS['pts']=th;th.start()
+ th=threading.Thread(target=poll_ltn_cities,daemon=True);THREADS['ltn-cities']=th;th.start()
  for sid in media.HOSTS:
   th=threading.Thread(target=poll_media,args=(sid,),daemon=True)
   THREADS['media:'+sid]=th;th.start()
