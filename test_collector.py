@@ -296,4 +296,16 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(set(p['rows'].values()),{100})
    doc['table']['rows'][0]['c'][3]['v']=100.5
    with self.assertRaises(ValueError):s.cna_parse(raw(),'63000','2026-11-28T16:05:00+08:00')
+ def test_ltn_partial_separate_no_missing_zero(self):
+  g=s.MAYORS['mayor:63000']
+  c=[{'Number':r['number'],'Name':r.get('nameOriginal',r['name']),'tvNum':100 if i==0 else None,'tvTime':'1128160500'} for i,r in enumerate(g)]
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   p=s.ltn_partial_rows(c,g,'tvNum','2026-11-28T16:05:00+08:00','tvTime')
+   self.assertEqual(p['rows'],{g[0]['id']:100})
+   self.assertTrue(p['partial'])
+   self.assertTrue(s.save_partial('tvbs','mayor:63000',p))
+   with s.connect() as db:
+    self.assertIsNotNone(db.execute("SELECT payload FROM partial_tallies WHERE source='tvbs' AND district='mayor:63000'").fetchone())
+   c[0]['Name']='錯誤姓名'
+   with self.assertRaises(ValueError):s.ltn_partial_rows(c,g,'tvNum','2026-11-28T16:05:00+08:00','tvTime')
 if __name__=='__main__':unittest.main()
