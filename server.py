@@ -909,6 +909,7 @@ def explicit_media_calls(group,cands,no_key,kind):
   else:declared=False
   if declared:out[expected[number(c[no_key])]]='◎'
  return out
+UDN_COUNCIL_MISMATCH_LOGGED=set()
 def udn_council_parse(doc,code,observed):
  county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
  if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
@@ -916,6 +917,7 @@ def udn_council_parse(doc,code,observed):
  if not isinstance(doc.get('area_list'),list):raise ValueError('议员选区集合无效')
  out={};seen=set();bad={}
  for area in doc['area_list']:
+  key=None;g=None
   try:
    match=re.fullmatch(re.escape(code)+r'(\d{1,3})',str(area['code']),re.I)
    if not match:raise ValueError('议员选区代码不符')
@@ -927,7 +929,15 @@ def udn_council_parse(doc,code,observed):
    if not 0<sent<=total:raise ValueError('尚无有效回报')
    votes=media_mayor_rows(g,area['candidates'],'number','name','votes')
    out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'media_calls':explicit_media_calls(g,area['candidates'],'number','udn'),'provenance':'published_media','upstream':'UDN council detail','time_basis':'source' if raw_time else 'observed'}
-  except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+  except (ValueError,KeyError,TypeError,AttributeError) as e:
+   bad[str(e)]=bad.get(str(e),0)+1
+   if str(e) in ('候选人号次/姓名不符','候选人名单不完整') and key and g and isinstance(area,dict):
+    expected=[[r['number'],r.get('nameOriginal',r['name'])] for r in g]
+    observed_rows=[[c.get('number'),c.get('name')] for c in area.get('candidates',[]) if isinstance(c,dict)] if isinstance(area.get('candidates'),list) else []
+    marker=(key,str(e),json.dumps(observed_rows,ensure_ascii=False))
+    if marker not in UDN_COUNCIL_MISMATCH_LOGGED:
+     UDN_COUNCIL_MISMATCH_LOGGED.add(marker)
+     print('UDN council roster mismatch',json.dumps({'district':key,'reason':str(e),'expected':expected,'observed':observed_rows},ensure_ascii=False)[:5000],flush=True)
  return out,bad
 def udn_batch_codes(codes,cursor,limit=8):
  if not codes:return [],cursor
@@ -986,8 +996,11 @@ def poll_udn():
    covered=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'mayor:%'").fetchone()[0]
    towns=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'mayor-town:%'").fetchone()[0]
    councils=db.execute("SELECT COUNT(DISTINCT district) FROM snapshots WHERE source='udn' AND district LIKE 'council:%'").fetchone()[0]
+  with connect() as db:
+   council_reported={r[0] for r in db.execute("SELECT DISTINCT district FROM snapshots WHERE source='udn' AND district LIKE 'council:%'")}
+  missing_council=sorted(k for k,g in GROUP.items() if k.startswith('council:') and k not in council_reported)
   valid=n+sum_n+town_n+council_n
-  MEDIA_DIAG['udn']={'checked_at':checked,'state':'validated' if valid else 'no_valid_rows','valid':valid,'direct_valid':n,'town_valid':town_n,'complete_town_sum_valid':sum_n,'complete_town_sum_rejected':sum_errors,'rejected':bad,'detail_errors':detail_errors,'county_codes':county_valid,'covered_mayors':covered,'covered_towns':towns,'council_valid':council_n,'council_rejected':council_errors,'covered_councils':councils,'rate_limited':rate_limited,'url':UDN_BASE+'votecounting_mayor'}
+  MEDIA_DIAG['udn']={'checked_at':checked,'state':'validated' if valid else 'no_valid_rows','valid':valid,'direct_valid':n,'town_valid':town_n,'complete_town_sum_valid':sum_n,'complete_town_sum_rejected':sum_errors,'rejected':bad,'detail_errors':detail_errors,'county_codes':county_valid,'covered_mayors':covered,'covered_towns':towns,'council_valid':council_n,'council_rejected':council_errors,'covered_councils':councils,'missing_council_districts':missing_council,'rate_limited':rate_limited,'url':UDN_BASE+'votecounting_mayor'}
   STATE['udn']={'state':'ok' if valid and not rate_limited else 'degraded','message':f'累计 {covered}/22 县市、{towns}/368 乡镇细分、{councils}/221 议员选区；本轮县市汇总 {sum_n}、乡镇 {town_n}、议员 {council_n}' + ('；上游限流，退避重试' if rate_limited else ''),'checked_at':checked,'provenance':'published_media'}
   print('UDN SYNC',json.dumps(MEDIA_DIAG['udn'],ensure_ascii=False),flush=True)
   round_no+=1
