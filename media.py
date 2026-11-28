@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171','https://imgcdn.cna.com.tw/embed/2026election/assets/sheets-api.js'],'cti':['https://ctinews.com/election/live/map/mayor/10018','https://ctinews.com/election/live/map/councilor/10004'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
+PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171','https://imgcdn.cna.com.tw/embed/2026election/assets/sheets-api.js'],'cti':['https://ctinews.com/election/live/map/mayor/63000','https://ctinews.com/election/live/map/councilor/67000/11'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -66,7 +66,15 @@ def inspect_public(sid):
      item['data_hints']=[line.strip()[:500] for line in b.splitlines() if re.search(r'(?i)(?:data-(?:api|url|endpoint)|\.json|vote2026.*(?:api|result|data))',line)][:18]
     if sid=='cti':
      # Record explicitly embedded public Nuxt state and route module hints for live pages.
-     item['nuxt_state']=[b[m.start():m.start()+4500] for m in re.finditer(r'<script[^>]*(?:__NUXT_DATA__|__NUXT__)[^>]*>',b,re.I)][:1]
+     item['nuxt_state']=[b[m.start():m.start()+500] for m in re.finditer(r'<script[^>]*(?:__NUXT_DATA__|__NUXT__)[^>]*>',b,re.I)][:1]
+     m=re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>',b,re.S)
+     if m:
+      try:
+       a=json.loads(m.group(1));root=a[1]
+       item['nuxt_tail']=a[-65:]
+       item['nuxt_keys']=[{'index':i,'keys':list(x),'sample':str(x)[:800]} for i,x in enumerate(a) if isinstance(x,dict) and any(re.search(r'(?i)vote|tally|count|live|snapshot|updated|result|feed',k) for k in x) and i>8900][:35]
+      except (ValueError,TypeError,IndexError):pass
+     item['live_html']=[b[max(0,m.start()-220):m.end()+400] for m in re.finditer(r'更新時間|得票數|liveApi|liveData|apiBase|window\.__NUXT__',b)][:10]
     if sid in ('voco','rti','knews','cti','gvm','cna'):
      item['inline_requests']=[b[max(0,m.start()-220):m.end()+420] for m in re.finditer(r'(?i)\bfetch\s*\(|\bgetJSON\s*\(|(?:const|let|var)\s+(?:API|DATA_URL|API_BASE|FEED_URL|ENDPOINT)\b|data-(?:api|url|endpoint)\s*=',b)][:12]
      if sid in ('knews','gvm','cna'):
@@ -87,7 +95,7 @@ def inspect_public(sid):
   scripts=sorted(assets,key=lambda u:(not bool(re.search(r'/results(?:-council)?\.',urlsplit(u).path)),u))[:4]
  if sid=='cti':
   # The Nuxt entry script is declared by the page; prioritize its main module.
-  scripts=sorted(assets,key=lambda u:(not bool(re.search(r'/[^/]+\.js$',urlsplit(u).path)),u))[:10]
+  scripts=sorted(assets,key=lambda u:u)[:35]
  for u in scripts:
   try:
    b=get(sid,u);links.update(hints(sid,u,b))
@@ -104,6 +112,8 @@ def inspect_public(sid):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)
       if allowed(sid,v) and not urlsplit(v).fragment:links.add(v)
+   if sid=='cti':
+    item['live_requests']=[b[max(0,m.start()-120):m.end()+240] for m in re.finditer(r'(?i)live.{0,30}(?:json|api|snapshot|feed|results|data)|(?:snapshot|tally|vote|result)[^\"\' ]{0,60}\\.json|live[A-Z][a-z]+Url|https?://[^\"\'\\s]+(?:election|live|cdn)',b)][:12]
    if sid in ('rti','cti','voco','cna'):
     item['request_context']=[b[max(0,m.start()-150):m.end()+350] for m in re.finditer(r'(?i)\bfetch\s*\(|\$fetch\s*\(|useFetch\s*\(|\.json\b|https?://[^"''\s]+(?:api|vote|result)|(?:API_BASE|DATA_URL|FEED_URL)',b)][:18]
     if sid=='rti' and re.search(r'/results(?:-council)?\.',urlsplit(u).path):
