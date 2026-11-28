@@ -10,7 +10,7 @@
 不转播视频，不自动判定当选。最终以正式公告为准。
 
 ## 地图
-22县市边界原样复制自岛屿调色盘 `assets/map-base.json`（blob ef58d7c46ffd0137a000c35f1053119c5f69efaf）；地图来源为内政部国土测绘中心开放行政区边界，经 [taiwan-atlas](https://github.com/dkaoster/taiwan-atlas) 转换、简化和投影。保留 MIT 许可文本 `LICENSE-taiwan-atlas.txt` 和岛屿调色盘许可 `LICENSE-island-palette.txt`。沿用其政党色值、外岛框和主图比例尺，县市标注为独立适配布局；地图不依赖原站网络请求。外岛位置经过移置，仅供选举展示。
+22县市边界原样复制自岛屿调色盘 `assets/map-base.json`（blob ef58d7c46ffd0137a000c35f1053119c5f69efaf）；地图来源为内政部国土测绘中心开放行政区边界，经 [taiwan-atlas](https://github.com/dkaoster/taiwan-atlas) 转换、简化和投影。保留 MIT 许可文本 `LICENSE-taiwan-atlas.txt` 和岛屿调色盘许可 `LICENSE-island-palette.txt`。沿用其政党色值和外岛框，县市标注为独立适配布局；地图不依赖原站网络请求。外岛位置经过移置，仅供选举展示。
 
 
 ## 简体中文显示规范
@@ -60,5 +60,5 @@
 ## 媒体独立采集准备
 11个既有媒体各有独立后台采集线程；公视不加入。已确认专题的联合、中央社、自由时报、民视、知新闻低频读取公开页面，日志提供同媒体域名的候选数字链接（仅线索，不自动启用）。生产媒体配置 `MEDIA_CONFIG_PATH` 默认 `/data/media-feeds.json`，须由运营者核实真实公开接口及来源性质后配置：每个媒体键下 enabled,url,provenance(independent/mixed),timestamp,races,district,candidates,number,name,votes,categories，选填 district_map,sent,total。字段支持点号路径。完整名单、来源时间、非负整数、重复选区、媒体域名均校验，媒体进度未知保持空白，绝不推定官方当选；不同媒体数据库隔离，异常独立退避。没有经过验证的正式接口时保持未接通。
 
-## 地图距离比例尺与来源状态
-核对 taiwan-atlas `src/mercatorTw.js` 和 `prepublish.sh`：默认 k=10000，主图平移 [275,300]，各离岛采用独立旋转与平移，比例尺按旋转后 Mercator 局部比例及球面半径6371.0088 km计算。原50km=78.48坐标单位在投影中心正确（近似），现各可见地图随视野选取距离并固定在视野下缘，导出保留；主图距离不用于跨移置离岛测量。修复席次 SVG 创建缺少标签参数并尝试避让重叠席次；区分网站可访问、数字接口待验证、真实数据接通及访问受限。健康接口独立暴露采集线程状态，不因单个外部来源异常重启网站。
+## 地图与来源状态
+修复席次 SVG 创建缺少标签参数并尝试避让重叠席次；区分网站可访问、数字接口待验证、真实数据接通及访问受限。健康接口独立暴露采集线程状态，不因单个外部来源异常重启网站。所有地图及PNG导出均不显示地理比例尺和指北针，保留政党图例及得票渐变色标。
