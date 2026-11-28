@@ -1,5 +1,6 @@
 """Island Decision Desk: source-specific, fail-closed election count collector."""
 import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib,gzip
+import media
 from html.parser import HTMLParser
 from pathlib import Path
 from contextlib import contextmanager
@@ -344,6 +345,45 @@ def poll_category(category):
   if any(k in diag.get('outcomes',{}) for k in ('http_429','http_503','http_403')):delay=max(delay,90)
   time.sleep(delay)
  if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留最后有效数据'}
+MEDIA_DIAG={}
+MEDIA_CONFIG=Path(os.environ.get('MEDIA_CONFIG_PATH',str(DB.parent/'media-feeds.json')))
+def poll_media(sid):
+ # Separate per-source worker: a failed media connection never blocks CEC.
+ next_probe=0;failures=0
+ while now()<END:
+  try:
+   cfg=media.read_config(MEDIA_CONFIG,sid)
+   if not cfg:
+    if sid in media.LANDING and time.monotonic()>=next_probe:
+     next_probe=time.monotonic()+600
+     url=media.LANDING[sid]
+     try:
+      body=media.get(sid,url);links=media.hints(sid,url,body)
+      MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'page_reachable','candidate_links':links}
+      print('MEDIA discovery',sid,json.dumps(MEDIA_DIAG[sid],ensure_ascii=False),flush=True)
+     except Exception as e:
+      MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'page_unavailable','error':type(e).__name__}
+    time.sleep(60);continue
+   if now()<START:
+    time.sleep(min(60,max(1,(START-now()).total_seconds())));continue
+   body=media.get(sid,cfg['url']);rows,bad=media.normalize(body,cfg,GROUP,stamp,number,norm)
+   valid=0
+   for key,value in rows.items():
+    if save(sid,key,value)!='stale':valid+=1
+   checked=now().isoformat()
+   MEDIA_DIAG[sid]={'checked_at':checked,'state':'validated' if valid else 'no_valid_rows','valid':valid,'rejected':bad,'provenance':cfg['provenance']}
+   if valid:
+    STATE[sid]={'state':'ok','message':f'本轮 {valid} 个选区有效回报','checked_at':checked,'provenance':cfg['provenance']}
+    failures=0
+   else:failures+=1
+   print('MEDIA',sid,json.dumps(MEDIA_DIAG[sid],ensure_ascii=False),flush=True)
+  except Exception as e:
+   failures+=1;MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'error','error':type(e).__name__,'message':str(e)[:100]}
+   print('MEDIA',sid,type(e).__name__,str(e)[:100],flush=True)
+   if STATE[sid]['state']!='unconfigured':STATE[sid]={**STATE[sid],'state':'degraded','message':'来源异常，保留最后有效票数'}
+   if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):
+    time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
+  time.sleep(min(300,30*2**min(3,failures)) if failures else 30)
 def latest_uncached():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
@@ -358,6 +398,11 @@ def latest_uncached():
  result['cec']['preflight']=dict(PREFLIGHT)
  result['cec']['collector_failures']=dict(POLL_ERRORS)
  result['cec']['directory']=dict(DIRECTORY)
+ for sid,diag in MEDIA_DIAG.copy().items():
+  if sid in result:result[sid]['diagnostic']=dict(diag)
+ # Persisted source rows remain selectable after restart even before the next poll.
+ for sid in media.HOSTS:
+  if result[sid]['data'] and result[sid]['state']=='unconfigured':result[sid].update(state='degraded',message='保留上一轮已验证票数')
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
  result['cec']['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':COLLECTION.get('mayor-town',{}).get('covered',0)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
@@ -423,6 +468,9 @@ class Handler(BaseHTTPRequestHandler):
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
+ for sid in media.HOSTS:
+  th=threading.Thread(target=poll_media,args=(sid,),daemon=True)
+  THREADS['media:'+sid]=th;th.start()
  for category in ('mayor','council','mayor-town','town'):
   th=threading.Thread(target=poll_category,args=(category,),daemon=True)
   THREADS[category]=th;th.start()

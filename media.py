@@ -1,0 +1,87 @@
+"""Read-only, source-specific media collection. No guessed feeds are activated."""
+import json,re,time,datetime,urllib.request,urllib.error
+from pathlib import Path
+from html.parser import HTMLParser
+from urllib.parse import urlsplit,urljoin
+
+HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw']}
+LANDING={'udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
+def allowed(sid,url):
+ u=urlsplit(url);host=u.hostname or ''
+ return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[]))
+class Redirect(urllib.request.HTTPRedirectHandler):
+ def __init__(self,sid):self.sid=sid
+ def redirect_request(self,req,fp,code,msg,headers,newurl):
+  if not allowed(self.sid,newurl):raise ValueError('非该媒体授权域名的跳转')
+  return super().redirect_request(req,fp,code,msg,headers,newurl)
+def get(sid,url):
+ if not allowed(sid,url):raise ValueError('非该媒体域名')
+ req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html,application/javascript'})
+ with urllib.request.build_opener(Redirect(sid)).open(req,timeout=8) as r:
+  if not allowed(sid,r.geturl()):raise ValueError('非该媒体域名')
+  data=r.read(3_000_001)
+  if len(data)>3_000_000:raise ValueError('响应过大')
+  return data.decode(r.headers.get_content_charset() or 'utf-8-sig')
+class Assets(HTMLParser):
+ def __init__(self):super().__init__(convert_charrefs=True);self.urls=[]
+ def handle_starttag(self,tag,attrs):
+  for key,v in attrs:
+   if key in ('src','href','data-url','data-api') and v:self.urls.append(v)
+def hints(sid,base,body):
+ p=Assets();p.feed(body)
+ raw=p.urls+re.findall(r'''["']((?:https://|/|\./)[^"'<> \t\r\n]{1,260})["']''',body)
+ out=set()
+ for v in raw:
+  try:
+   u=urljoin(base,v);parts=urlsplit(u)
+   if not allowed(sid,u) or parts.query or parts.fragment:continue
+   if re.search(r'(?i)(?:\.json$|/api/|/(?:vote|election|count|result)[^/]*\.js$)',parts.path) and not re.search(r'(?i)analytics|tracking|advert|jquery',parts.path):out.add(u)
+  except ValueError:continue
+ return sorted(out)[:20]
+def field(obj,path):
+ if not isinstance(path,str) or not path:raise ValueError('缺少字段映射')
+ for part in path.split('.'):
+  if not isinstance(obj,dict) or part not in obj:raise ValueError('缺失字段 '+path)
+  obj=obj[part]
+ return obj
+def normalize(body,cfg,groups,stamp,number,norm):
+ """Explicit mapping only. No inference from arbitrary names/numbers in page text."""
+ doc=json.loads(body)
+ if cfg.get('provenance') not in ('independent','mixed'):raise ValueError('数据来源未经核验')
+ ts=stamp(field(doc,cfg['timestamp']))
+ races=field(doc,cfg['races'])
+ if isinstance(races,dict):races=list(races.values())
+ if not isinstance(races,list):raise ValueError('选区集合无效')
+ out={};seen=set();bad=0
+ for race in races:
+  try:
+   raw=str(field(race,cfg['district']))
+   key=cfg.get('district_map',{}).get(raw,raw)
+   if key not in groups:continue
+   if key in seen:out.pop(key,None);raise ValueError('重复选区')
+   seen.add(key);g=groups[key]
+   if g[0]['category'] not in cfg['categories']:continue
+   expected={r['number']:r for r in g};votes={}
+   candidates=field(race,cfg['candidates'])
+   if not isinstance(candidates,list):raise ValueError('候选人集合无效')
+   for cand in candidates:
+    no=number(field(cand,cfg['number']));r=expected.get(no)
+    if not r or r['id'] in votes or norm(field(cand,cfg['name']))!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人不符')
+    votes[r['id']]=number(field(cand,cfg['votes']))
+   if set(votes)!={r['id'] for r in g}:raise ValueError('名单不完整')
+   sent=total=None
+   if cfg.get('sent') and cfg.get('total'):
+    sent=number(field(race,cfg['sent']));total=number(field(race,cfg['total']))
+    if not 0<sent<=total:raise ValueError('进度无效')
+   if not any(votes.values()) and sent is None:raise ValueError('无实际票数及回报进度')
+   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':cfg['provenance']}
+  except (ValueError,TypeError,KeyError):bad+=1
+ return out,bad
+def read_config(path,sid):
+ try:doc=json.loads(Path(path).read_text())
+ except (OSError,ValueError):return None
+ cfg=doc.get(sid) if isinstance(doc,dict) else None
+ if not isinstance(cfg,dict) or not cfg.get('enabled'):return None
+ if not allowed(sid,cfg.get('url','')) or cfg.get('provenance') not in ('independent','mixed'):raise ValueError('未经验证的媒体配置')
+ if not isinstance(cfg.get('categories'),list) or not set(cfg['categories'])<= {'mayor','council','town'} or not cfg['categories']:raise ValueError('选举类别无效')
+ return cfg

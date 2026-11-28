@@ -119,4 +119,24 @@ class CollectorTests(unittest.TestCase):
   with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
    self.assertEqual(s.cec_parse(page,g)['rows'],{'a':100})
    with self.assertRaises(ValueError):s.cec_parse(page.replace('屏東市','潮州鎮'),g)
+ def test_media_adapter(self):
+  import json,media
+  cfg={'provenance':'independent','timestamp':'updated','races':'races','district':'key','candidates':'candidates','number':'no','name':'name','votes':'votes','categories':['mayor']}
+  group={'g':[{'category':'mayor','id':'a','number':1,'name':'甲'},{'category':'mayor','id':'b','number':2,'name':'乙'}]}
+  body={'updated':'2026-11-28T16:05:00+08:00','races':[{'key':'g','candidates':[{'no':1,'name':'甲','votes':100},{'no':2,'name':'乙','votes':0}]}]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   out,bad=media.normalize(json.dumps(body),cfg,group,s.stamp,s.number,s.norm)
+   self.assertEqual(out['g']['rows'],{'a':100,'b':0})
+   self.assertIsNone(out['g']['total'])
+   self.assertFalse(out['g']['marks_available'])
+   body['races'][0]['candidates'][0]['name']='丙'
+   self.assertEqual(media.normalize(json.dumps(body),cfg,group,s.stamp,s.number,s.norm),({},1))
+   body['updated']='2026-11-28T15:59:00+08:00'
+   with self.assertRaises(ValueError):media.normalize(json.dumps(body),cfg,group,s.stamp,s.number,s.norm)
+ def test_media_domain_and_hints(self):
+  import media
+  self.assertTrue(media.allowed('udn','https://udn.com/vote2026/open'))
+  self.assertFalse(media.allowed('udn','https://udn.com.example.org/api/votes'))
+  self.assertFalse(media.allowed('udn','https://udn.com@evil.example/api/votes'))
+  self.assertEqual(media.hints('udn','https://udn.com/vote2026/open','<a href="/api/results.json">data</a><a href="https://evil.example/api/data">x</a>'),['https://udn.com/api/results.json'])
 if __name__=='__main__':unittest.main()
