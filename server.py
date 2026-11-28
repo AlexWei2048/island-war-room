@@ -342,7 +342,13 @@ def poll_official_electorates():
   audit_complete_equal_results(latest,known)
   if not probe_done:
    probe_done=True
-   probe_missing_council_electorates()
+   # One-time compact public CEC audit for the exact browser classification function.
+   print('CEC FINAL ELECTORATES '+json.dumps({g:n for g,(n,v) in known.items() if g in latest and sum(latest[g]['rows'].values())==v},separators=(',',':')),flush=True)
+   batches=[]
+   for g,group in GROUP.items():
+    d=latest.get(g,{})
+    batches.append([g,d.get('sent'),d.get('total'),[d.get('rows',{}).get(r['id']) for r in group],d.get('marks',{}),d.get('marks_available',False),d.get('partial',False)])
+   for i in range(0,len(batches),20):print('CEC FINAL AUDIT '+json.dumps(batches[i:i+20],ensure_ascii=False,separators=(',',':')),flush=True)
   by_map={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
   missing=[];checked=0;found=0
   for district,group in GROUP.items():
