@@ -8,7 +8,7 @@ HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvne
 LANDING={'gvm':'https://event.gvm.com.tw/2026_rank/vote.html','ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
- return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and (any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[])) or (sid=='ebc' and host=='s3-ap-northeast-1.amazonaws.com' and u.path=='/img.news.ebc.net.tw/vote2026/vote2026.json'))
+ return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and (any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[])) or (sid=='ebc' and host=='s3-ap-northeast-1.amazonaws.com' and u.path=='/img.news.ebc.net.tw/vote2026/vote2026.json') or (sid in ('ltn','setn','tvbs') and host=='vote2-dot-ltn-election.de.r.appspot.com' and u.path in ('/outer/tvVote_1_SET.txt','/outer/tvVote_1_TVBS.txt','/outer/tvVote_1_CEC.txt')))
 class Redirect(urllib.request.HTTPRedirectHandler):
  def __init__(self,sid):self.sid=sid
  def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -21,7 +21,7 @@ def get(sid,url):
   if not allowed(sid,r.geturl()):raise ValueError('非该媒体域名')
   data=r.read(3_000_001)
   if len(data)>3_000_000:raise ValueError('响应过大')
-  return data.decode(r.headers.get_content_charset() or 'utf-8-sig')
+  return data.decode(r.headers.get_content_charset() or 'utf-8-sig').lstrip('\ufeff')
 class Assets(HTMLParser):
  def __init__(self):super().__init__(convert_charrefs=True);self.urls=[];self.script_data=[]
  def handle_starttag(self,tag,attrs):

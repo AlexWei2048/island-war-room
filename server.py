@@ -62,11 +62,11 @@ SOURCES={
 'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
 'pts':{'name':'公视（中选会转引）','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'中选会数据转引','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
-'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
+'ltn':{'name':'自由时报（中选会转引）','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
 'ftv':{'name':'民视新闻','url':'https://topic.ftvnews.com.tw/2026election/index2/','kind':'媒体'},
-'tvbs':{'name':'TVBS','url':'https://news.tvbs.com.tw/','kind':'媒体'},
-'setn':{'name':'三立新闻','url':'https://www.setn.com/','kind':'媒体'},
+'tvbs':{'name':'TVBS（自由时报转引）','url':'https://news.tvbs.com.tw/','kind':'媒体'},
+'setn':{'name':'三立新闻（自由时报转引）','url':'https://www.setn.com/','kind':'媒体'},
 'ebc':{'name':'东森新闻','url':'https://news.ebc.net.tw/','kind':'媒体'},
 'cti':{'name':'中天新闻','url':'https://ctinews.com/','kind':'媒体'},
 'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
@@ -562,7 +562,74 @@ def poll_pts():
    print('PTS error',type(e).__name__,str(e)[:140],flush=True)
    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
   time.sleep(delay)
+EBC_FEED='https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'
+LTN_CHANNELS={'setn':'SET','tvbs':'TVBS','ltn':'CEC'}
+LTN_CODES={2:'63000',3:'65000',4:'68000',5:'66000',6:'67000',7:'64000',21:'10017',22:'10018',10:'10004',11:'10005',18:'10015',17:'10002',24:'09020',25:'09007',12:'10007',13:'10008',14:'10009',23:'10020',15:'10010',16:'10013',19:'10014',20:'10016'}
+def city_token(x):
+ return norm(x).translate(str.maketrans({'縣':'县','園':'园','東':'东','蘭':'兰','義':'义','雲':'云','蓮':'莲','門':'门','連':'连','灣':'湾'}))
+def media_mayor_rows(group,cands,no_key,name_key,vote_key):
+ expected={r['number']:r for r in group};votes={}
+ if not isinstance(cands,list):raise ValueError('候选人集合无效')
+ for c in cands:
+  no=number(c[no_key]);r=expected.get(no)
+  if not r or r['id'] in votes or norm(c[name_key])!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人号次/姓名不符')
+  value=c.get(vote_key)
+  if value is None or value=='':continue
+  votes[r['id']]=number(value)
+ if set(votes)!={r['id'] for r in group}:raise ValueError('候选人名单不完整')
+ if not any(votes.values()):raise ValueError('尚无实际票数')
+ return votes
+def ebc_parse(doc):
+ ts=stamp(doc['update']);out={};bad={};seen=set()
+ for area in doc['data']:
+  for city in area['city']:
+   try:
+    name=city_token(city['city_name'])
+    matches=[(k,g) for k,g in MAYORS.items() if name in (city_token(g[0].get('cityOriginal','')),city_token(g[0].get('cityDisplay','')))]
+    if len(matches)!=1:raise ValueError('县市不匹配')
+    key,g=matches[0]
+    if key in seen:out.pop(key,None);raise ValueError('重复县市')
+    seen.add(key)
+    votes=media_mayor_rows(g,city['candidate'],'can_id','name','count')
+    out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'independent'}
+   except (ValueError,KeyError,TypeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
+def ltn_stamp(value):
+ t=str(value or '').strip()
+ if re.fullmatch(r'\d{10}',t):t='2026-'+t[:2]+'-'+t[2:4]+'T'+t[4:6]+':'+t[6:8]+':'+t[8:10]+'+08:00'
+ elif re.fullmatch(r'\d{14}',t):t=t[:4]+'-'+t[4:6]+'-'+t[6:8]+'T'+t[8:10]+':'+t[10:12]+':'+t[12:14]+'+08:00'
+ return stamp(t)
+def ltn_parse(doc,sid):
+ out={};bad={};data=doc['data']
+ if not isinstance(data,dict):raise ValueError('县市集合无效')
+ for code,cands in data.items():
+  try:
+   key='mayor:'+LTN_CODES[int(code)];g=MAYORS[key]
+   votes=media_mayor_rows(g,cands,'Number','Name','tvNum')
+   times=[ltn_stamp(c['tvTime']) for c in cands if number(c['tvNum'])>0]
+   if not times:raise ValueError('缺少报票时间')
+   out[key]={'as_of':max(times),'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished' if sid=='ltn' else 'independent'}
+  except (ValueError,KeyError,TypeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
+def poll_published_media(sid):
+ url=EBC_FEED if sid=='ebc' else 'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_'+LTN_CHANNELS[sid]+'.txt'
+ while now()<END:
+  delay=30 if sid=='ebc' else 60
+  try:
+   raw=media.get(sid,url);doc=json.loads(raw.lstrip('\ufeff'))
+   rows,bad=ebc_parse(doc) if sid=='ebc' else ltn_parse(doc,sid)
+   n=sum(save(sid,k,v)!='stale' for k,v in rows.items());checked=now().isoformat()
+   MEDIA_DIAG[sid]={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':url}
+   STATE[sid]={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished' if sid=='ltn' else 'independent'}
+   print('LIVE MEDIA',sid,json.dumps(MEDIA_DIAG[sid],ensure_ascii=False),flush=True)
+  except Exception as e:
+   STATE[sid]={**STATE[sid],'state':'degraded','message':'公开报票接口暂时异常，保留有效数据'}
+   print('LIVE MEDIA error',sid,type(e).__name__,str(e)[:160],flush=True)
+   if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
+  time.sleep(delay)
 def poll_media(sid):
+ if sid in ('ebc','setn','tvbs','ltn'):
+  return poll_published_media(sid)
  # Separate per-source worker: a failed media connection never blocks CEC.
  next_probe=0;failures=0
  while now()<END:

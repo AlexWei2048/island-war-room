@@ -195,4 +195,13 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(s.kaivote_parse(doc)[0]['mayor:63000']['sent'],1)
    row['updatedAt']='2026-09-14T16:05:00+08:00'
    self.assertFalse(s.kaivote_parse(doc)[0])
+ def test_ebc_and_ltn_live_mayor(self):
+  g=s.MAYORS['mayor:63000']
+  e={'update':'11/28 16:05:39','data':[{'city':[{'city_name':'台北市','candidate':[{'can_id':str(r['number']).zfill(2),'name':r.get('nameOriginal',r['name']),'count':'123'} for r in g]}]}]}
+  l={'data':{'2':[{'Number':r['number'],'Name':r.get('nameOriginal',r['name']),'tvNum':123,'tvTime':'1128160539'} for r in g]}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(len(s.ebc_parse(e)[0]['mayor:63000']['rows']),len(g))
+   self.assertEqual(len(s.ltn_parse(l,'setn')[0]['mayor:63000']['rows']),len(g))
+   e['data'][0]['city'][0]['candidate'].pop()
+   self.assertFalse(s.ebc_parse(e)[0])
 if __name__=='__main__':unittest.main()

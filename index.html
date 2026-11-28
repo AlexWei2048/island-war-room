@@ -579,7 +579,7 @@ function render(){
 }
 const HIDDEN_PENDING_MEDIA=new Set(['ftv','tvbs','setn','cts','mirror']);
 function visibleSources(sources=state.sources||{}){return Object.entries(sources).filter(([k,x])=>k==='cec'||Object.keys(x.data||{}).length>0||(x.mayor_town_coverage?.validated||0)>0)}
-const SOURCE_SCOPE={cec:[1,1,1,1],kaivote:[1,1,1,1],pts:[1,-1,-1,-1],udn:[1,0,1,0],ltn:[1,0,0,0],ftv:[2,0,0,0],knews:[1,0,2,0],gvm:[1,0,0,0]};
+const SOURCE_SCOPE={cec:[1,1,1,1],kaivote:[1,1,1,1],pts:[1,-1,-1,-1],ebc:[1,-1,-1,-1],setn:[1,-1,-1,-1],tvbs:[1,-1,-1,-1],udn:[1,0,1,0],ltn:[1,-1,-1,-1],ftv:[2,0,0,0],knews:[1,0,2,0],gvm:[1,0,0,0]};
 // Coverage: 1 = documented support, -1 = confirmed absent, 0/2 = unresolved or partial.
 let sourceMatrixExpanded=false;
 function sourceCellStatus(v,n){if(n>0)return {cls:'live',text:'✓',title:'已接收 '+n+' 个地区的有效票数',count:n};if(v===1)return {cls:'planned',text:'✓',title:'明确支持或已配置采集；尚无有效票数',count:0};if(v===-1)return {cls:'no',text:'✕',title:'已确认不提供该类别候选人票数',count:0};return {cls:'unknown',text:'待核实',title:v===2?'部分覆盖或仅席次，完整候选人票数待核实':'尚未确认是否支持',count:0}}
@@ -596,7 +596,7 @@ function drawSourceMatrix(){
  if($('sourceOverview').innerHTML!==overview)$('sourceOverview').innerHTML=overview;
  const shown=sourceMatrixExpanded?main.concat(other):main;
  const html=shown.map(([k,x],index)=>{
-  const live=sourceCoverage(x),scope=SOURCE_SCOPE[k]||[0,0,0,0],kind=k==='cec'?'官方主源':['kaivote','pts'].includes(k)?'官方数据转引':x.kind||'媒体';
+  const live=sourceCoverage(x),scope=SOURCE_SCOPE[k]||[0,0,0,0],kind=k==='cec'?'官方主源':['kaivote','pts','ltn'].includes(k)?'官方数据转引':x.kind||'媒体';
   const cells=scope.map((v,i)=>{const q=sourceCellStatus(v,live[i]);return '<td><span class="source-cell matrix-'+q.cls+'" title="'+esc(q.title)+'" aria-label="'+esc(q.title)+'"><span class="'+(q.cls==='unknown'?'':'symbol')+'">'+q.text+'</span>'+(q.count?'<span>'+q.count+'</span>':'')+'</span></td>'}).join('');
   const status=sourceStatus(k,x),tone=live.some(Boolean)?(x.state==='ok'?'live':'error'):x.state==='degraded'||status.includes('受限')||status.includes('异常')?'error':k==='cec'||k==='kaivote'?'waiting':'';
   return '<tr data-source-row="'+esc(k)+'" class="'+(source===k?'selected ':'')+(sourceMatrixExpanded&&index===main.length?'source-other-start':'')+'"><td><button class="source-choice" data-source-choice="'+esc(k)+'" aria-pressed="'+String(source===k)+'"><span class="source-radio" aria-hidden="true"></span>'+esc(x.name)+'</button><span class="source-kind">'+esc(kind)+'</span></td>'+cells+'<td><span class="source-state '+tone+'">'+esc(status)+'</span></td></tr>';
