@@ -39,7 +39,12 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'ebc':['https://2026vote.ebc.net.tw/vote'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
+PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://2026vote.ebc.net.tw/vote.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
+def json_shape(obj,depth=0):
+ if depth>=6:return type(obj).__name__
+ if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
+ if isinstance(obj,list):return [json_shape(obj[0],depth+1)] if obj else []
+ return obj if obj is None or isinstance(obj,(int,float,bool)) else str(obj)[:100]
 def inspect_public(sid):
  urls=[LANDING[sid]]+PROBES.get(sid,[])
  report=[];links=set();assets=set()
@@ -48,7 +53,7 @@ def inspect_public(sid):
    b=get(sid,u)
    item={'url':u,'bytes':len(b),'status':'reachable'}
    try:
-    j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__)
+    j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__);item['sample']=json_shape(j)
    except ValueError:
     parser=Assets();parser.feed(b)
     for v in parser.urls:
@@ -62,12 +67,21 @@ def inspect_public(sid):
   except Exception as e:report.append({'url':u,'error':type(e).__name__})
  # Read at most four public first-party scripts, favor application bundles.
  # Discovery only: do not follow or activate an inferred data endpoint.
- scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index|_nuxt|assets',urlsplit(u).path)),bool(re.search(r'(?i)default\.js|/c\.js',urlsplit(u).path)),u))[:4]
+ scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)(realtime|live|count|open|result|vote)\b',urlsplit(u).path)),bool(re.search(r'(?i)candidate|cities|seats|all_rwd|default\.js|/c\.js',urlsplit(u).path)),not bool(re.search(r'(?i)main|app|election|index',urlsplit(u).path)),u))[:6]
  for u in scripts:
   try:
    b=get(sid,u);links.update(hints(sid,u,b));report.append({'script':u,'bytes':len(b)})
   except urllib.error.HTTPError as e:report.append({'script':u,'http':e.code})
   except Exception as e:report.append({'script':u,'error':type(e).__name__})
+ # Probe a bounded number of explicit same-origin JSON links published by the source.
+ checked={x.get('url') for x in report}
+ for u in sorted(links):
+  if not urlsplit(u).path.endswith('.json') or u in checked:continue
+  if sum('feed' in x for x in report)>=2:break
+  try:
+   b=get(sid,u);j=json.loads(b);report.append({'feed':u,'status':'reachable','bytes':len(b),'sample':json_shape(j)})
+  except urllib.error.HTTPError as e:report.append({'feed':u,'http':e.code})
+  except Exception as e:report.append({'feed':u,'error':type(e).__name__})
  return {'probes':report,'candidate_links':sorted(links)[:25],'script_count':len(assets)}
 def field(obj,path):
  if not isinstance(path,str) or not path:raise ValueError('缺少字段映射')
