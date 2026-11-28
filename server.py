@@ -41,7 +41,7 @@ def number(x):
  raise ValueError('无效数字')
 def stamp(s):
  if not s:raise ValueError('缺失来源时间')
- s=str(s).strip()
+ s=re.sub(r'\s+',' ',str(s)).strip()
  if re.fullmatch(r'\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}',s):s='2026/'+s
  try:dt=datetime.datetime.fromisoformat(s.replace('Z','+00:00'))
  except ValueError:dt=datetime.datetime.strptime(s,'%Y/%m/%d %H:%M:%S')
@@ -69,7 +69,7 @@ class Tables(HTMLParser):
    if t=='table':self.tables.append(self.table)
   if t=='table' and self.depth:self.depth-=1
 def cec_parse(body,group):
- p=Tables();p.feed(body);txt=' '.join(p.all)
+ p=Tables();p.feed(body);txt=re.sub(r'\s+',' ',' '.join(p.all))
  mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
  if not mt:raise ValueError('没有来源更新时间')
  dt=stamp(mt.group(1))
@@ -105,52 +105,59 @@ def save(source,district,p):
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
   if prev and (prev[0]>p['as_of'] or prev[1]==digest):return
   db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(source,district,p['as_of'],now().isoformat(),digest,json.dumps(p,ensure_ascii=False)))
-def collect_cec():
+# Rotate pending probes so a single late district cannot block other returns.
+CURSORS={}
+READY=set()
+COLLECTION={}
+def select_batch(category,items,limit):
+ if not items:return []
+ offset=CURSORS.get(category,0)%len(items)
+ n=min(limit,len(items))
+ batch=[items[(offset+i)%len(items)] for i in range(n)]
+ CURSORS[category]=(offset+n)%len(items)
+ return batch
+def collect_category(category):
+ items=[(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
+ if not items:return 0
  def one(item):
   district,g=item
   try:
-   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g);save('cec',district,data);return True
-  except Exception:return False
- # One initial probe prevents hammering an unopened/blocked site.
- first=next(iter(MAYORS.items()))
- if not one(first):return 0
- with ThreadPoolExecutor(max_workers=3) as ex:return 1+sum(ex.map(one,[x for x in MAYORS.items() if x[0]!=first[0]]))
-def collect_council():
- council=[(k,g) for k,g in GROUP.items() if g[0]['category']=='council' and g[0].get('page')]
- def one(item):
-  district,g=item
-  try:
-   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g);save('cec',district,data);return True
-  except Exception:return False
- # Only start the larger collection once at least one official page has validated.
- if not council:return 0
- probes=council[::max(1,len(council)//4)][:4]
- if not any(one(x) for x in probes):return 0
- with ThreadPoolExecutor(max_workers=3) as ex:return sum(ex.map(one,council))
-def poll_council():
- while now()<START:time.sleep(30)
+   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g)
+   save('cec',district,data)
+   return 'ok'
+  except urllib.error.HTTPError as e:return 'http_'+str(e.code)
+  except (TimeoutError,urllib.error.URLError):return 'network'
+  except ValueError:return 'not_validated'
+  except Exception as e:
+   print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
+   return 'error'
+ # Small rotating probes until a valid result arrives. Then bounded batches.
+ limit=(22 if category=='mayor' else 36) if category in READY else 6
+ batch=select_batch(category,items,limit)
+ with ThreadPoolExecutor(max_workers=3) as ex: outcomes=list(ex.map(one,batch))
+ count=outcomes.count('ok')
+ if count:READY.add(category)
+ COLLECTION[category]={'checked_at':now().isoformat(),'districts':len(items),'checked':len(batch),'validated':count,'outcomes':{x:outcomes.count(x) for x in set(outcomes)}}
+ return count
+def poll_category(category):
+ while now()<START:
+  time.sleep(min(30,max(1,(START-now()).total_seconds())))
  while now()<datetime.datetime(2026,11,29,12,tzinfo=TZ):
-  try:collect_council()
-  except Exception:pass
-  time.sleep(90)
-def poll(source):
- while True:
-  if now()<START:
-   time.sleep(min(30,max(1,(START-now()).total_seconds())));continue
-  if now()>datetime.datetime(2026,11,29,12,tzinfo=TZ):
-   STATE[source]={'state':'finished','message':'采集时段结束，保留历史数据'};return
   try:
-   count=collect_cec()
-   STATE[source]={'state':'ok' if count else 'waiting','message':f'{count} 个县市通过校验' if count else '未取得通过校验的正式票数','checked_at':now().isoformat()}
-  except urllib.error.HTTPError as e:STATE[source]={'state':'error','message':f'上游 HTTP {e.code}；保留最后有效数据','checked_at':now().isoformat()}
-  except Exception as e:STATE[source]={'state':'waiting','message':str(e)[:150]+'；保留最后有效数据','checked_at':now().isoformat()}
-  time.sleep(SOURCES[source]['interval'] if STATE[source]['state']=='ok' else 90)
+   count=collect_category(category)
+   if category=='mayor':
+    STATE['cec']={'state':'ok' if count else 'waiting','message':f'本轮 {count} 个县市通过校验' if count else '本轮未取得有效回报；保留已有票数','checked_at':now().isoformat()}
+  except Exception as e:
+   print('CEC poll:',category,type(e).__name__,str(e)[:120],flush=True)
+  time.sleep((60 if category=='mayor' else 30) if category in READY else 90)
+ if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留历史数据'}
 def latest():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
  for s,d,p in items:
   if s in result:result[s]['data'][d]=json.loads(p)
+ result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  return {'server_time':now().isoformat(),'sources':result}
 class Handler(BaseHTTPRequestHandler):
  def reply(self,obj,typ='application/json; charset=utf-8',status=200):
@@ -173,6 +180,6 @@ class Handler(BaseHTTPRequestHandler):
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
 if __name__=='__main__':
- threading.Thread(target=poll,args=('cec',),daemon=True).start()
- threading.Thread(target=poll_council,daemon=True).start()
+ threading.Thread(target=poll_category,args=('mayor',),daemon=True).start()
+ threading.Thread(target=poll_category,args=('council',),daemon=True).start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

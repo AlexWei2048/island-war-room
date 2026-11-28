@@ -1,0 +1,41 @@
+"""Synthetic fixtures only: never sent to the public result API."""
+import os,tempfile,unittest,datetime
+from unittest.mock import patch
+TMP=tempfile.TemporaryDirectory()
+os.environ['DB_PATH']=TMP.name+'/test.sqlite'
+import server as s
+
+class CollectorTests(unittest.TestCase):
+ def test_rotate(self):
+  s.CURSORS.clear()
+  a=list(range(22))
+  batches=[s.select_batch('test',a,6) for _ in range(4)]
+  self.assertEqual(set(sum(batches,[])),set(a))
+  self.assertEqual(batches[1],[6,7,8,9,10,11])
+ def test_empty(self):
+  self.assertEqual(s.select_batch('none',[],6),[])
+ def test_parser(self):
+  group=[{'number':1,'name':'甲','id':'a'},{'number':2,'name':'乙','id':'b'}]
+  html='<p>資料更新時間：11/28&nbsp; 16:05:00</p><p>已送/應送: 1/4</p><table><tr><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>1</td><td>甲</td><td>1,234</td></tr><tr><td>2</td><td>乙</td><td>0</td></tr></table>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(html,group)['rows'],{'a':1234,'b':0})
+   for invalid in [html.replace('1/4','0/4'),html.replace('甲','丙'),html.replace('11/28','11/27'),html.replace('1,234','—')]:
+    with self.assertRaises(ValueError):s.cec_parse(invalid,group)
+ def test_no_first_district_gate(self):
+  g={str(i):[{'category':'mayor','page':str(i)}] for i in range(12)}
+  def fake(url):
+   if url.endswith('/0'):raise ValueError('no returns')
+   return 'body'
+  s.CURSORS.clear();s.READY.clear()
+  with patch.object(s,'GROUP',g),patch.object(s,'fetch',side_effect=fake),patch.object(s,'cec_parse',return_value={}),patch.object(s,'save'):
+   self.assertEqual(s.collect_category('mayor'),5)
+   self.assertIn('mayor',s.READY)
+ def test_all_fail_rotate(self):
+  g={str(i):[{'category':'council','page':str(i)}] for i in range(20)}
+  s.CURSORS.clear();s.READY.clear()
+  with patch.object(s,'GROUP',g),patch.object(s,'fetch',side_effect=ValueError('not open')):
+   self.assertEqual(s.collect_category('council'),0)
+   self.assertEqual(s.CURSORS['council'],6)
+   self.assertEqual(s.collect_category('council'),0)
+   self.assertEqual(s.CURSORS['council'],12)
+if __name__=='__main__':unittest.main()
