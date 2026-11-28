@@ -246,4 +246,16 @@ class CollectorTests(unittest.TestCase):
    race['candidate'].pop()
    self.assertFalse(s.udn_city_parse(race,'tpc',t)[0])
    with self.assertRaises(ValueError):s.udn_city_parse({'ntpc':race},'tpc',t)
+ def test_candidate_typography_only(self):
+  g=[{'number':1,'name':'曾國大 Masaw · Moto','id':'a'},{'number':2,'name':'黃茹君 Haking Yumaʼ','id':'b'}]
+  rows=[{'no':1,'name':'曾國大 Masaw･Moto','votes':123},{'no':2,'name':'黄茹君 Haking Yuma’','votes':45}]
+  self.assertEqual(s.media_mayor_rows(g,rows,'no','name','votes'),{'a':123,'b':45})
+  rows[0]['name']='曾國太 Masaw･Moto'
+  with self.assertRaises(ValueError):s.media_mayor_rows(g,rows,'no','name','votes')
+ def test_snapshot_retains_provenance_change(self):
+  p={'as_of':'2026-11-28T16:05:00+08:00','sent':None,'total':None,'rows':{'a':100},'marks':{},'provenance':'mixed','upstream':'TVBS'}
+  s.save('voco','test-upstream',p)
+  s.save('voco','test-upstream',{**p,'as_of':'2026-11-28T16:06:00+08:00','upstream':'EBC'})
+  with s.connect() as db:
+   self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-upstream'").fetchone()[0],2)
 if __name__=='__main__':unittest.main()
