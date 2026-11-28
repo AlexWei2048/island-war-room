@@ -48,18 +48,30 @@ class CollectorTests(unittest.TestCase):
   self.assertIn('"council:10002:08":44384',html)
   self.assertIn('"council:10002:11":2504',html)
   electorate=json.loads(html.split('const verifiedElectorate2026=',1)[1].splitlines()[0].removesuffix(';'))
-  self.assertEqual(len(electorate),27)
+  self.assertEqual(len(electorate),30)
+  self.assertEqual(electorate['township:09007:09007010'],6359)
+  self.assertEqual(electorate['township:09007:09007020'],2521)
+  self.assertEqual(electorate['township:09007:09007030'],1465)
   self.assertEqual(electorate['township:10015:10015100'],8190)
   self.assertEqual(electorate['council:65000:10'],50235)
   self.assertEqual(electorate['township:68000:68000130'],10505)
   self.assertEqual(electorate['council:64000:06'],154359)
   self.assertIn('合法缺额不阻碍结果确认',html)
-  self.assertIn("if(mark==='×')",html)
+  self.assertNotIn('>落选</span>',tag)
+  self.assertNotIn('>未达最低当选票数</span>',tag)
   self.assertEqual(electorate['township:10009:10009030'],58400)
   self.assertEqual(electorate['council:10014:10'],5319)
   self.assertEqual(electorate['council:10005:02'],31534)
   self.assertIn('d.rows[r.id]*seats*10>=n',html)
   self.assertIn('待核最低得票门槛',html)
+ def test_electorate_statistics_requires_matching_complete_count(self):
+  group=[{'id':'a','category':'council','districtId':'council:10004:07','cityOriginal':'新竹縣'}]
+  tally={'sent':2,'total':2,'rows':{'a':1234}}
+  html='<b>新竹縣 縣議員選舉 第7選舉區 選舉概況</b><table><tr><th>有效票數</th><th>選舉人數</th></tr><tr><td>1,234</td><td>2,345</td></tr></table>'
+  self.assertEqual(s.cec_stat_electorate(html,group,tally),2345)
+  with self.assertRaises(ValueError):s.cec_stat_electorate(html.replace('第7選舉區','第8選舉區'),group,tally)
+  with self.assertRaises(ValueError):s.cec_stat_electorate(html,group,{**tally,'rows':{'a':1235}})
+  with self.assertRaises(ValueError):s.cec_stat_electorate(html,group,{**tally,'sent':1})
  def test_four_election_history_aggregates(self):
   html=(s.ROOT/'index.html').read_text()
   expected={2014:{'mayor':[84,12261784,22],'council':[1600,12178571,907],'town':[490,3408365,204]},2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
