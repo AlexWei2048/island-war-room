@@ -204,4 +204,12 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(len(s.ltn_parse(l,'setn')[0]['mayor:63000']['rows']),len(g))
    e['data'][0]['city'][0]['candidate'].pop()
    self.assertFalse(s.ebc_parse(e)[0])
+ def test_udn_roster_and_empty_station(self):
+  g=s.MAYORS['mayor:63000']
+  doc={'tpc':{'city':'台北市','station':{'active':1,'total':2},'candidate':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'count':123} for r in g]}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,_=s.udn_parse(doc,'2026-11-28T16:05:00+08:00')
+   self.assertEqual(rows['mayor:63000']['time_basis'],'observed')
+   doc['tpc']['station']['active']=0
+   self.assertFalse(s.udn_parse(doc,'2026-11-28T16:05:00+08:00')[0])
 if __name__=='__main__':unittest.main()

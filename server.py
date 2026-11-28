@@ -61,7 +61,7 @@ SOURCES={
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
 'pts':{'name':'公视','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'中选会数据转引','interval':60},
-'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
+'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/api/votecounting','kind':'媒体','interval':60},
 'ltn':{'name':'自由时报','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_CEC.txt','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
 'ftv':{'name':'民视新闻','url':'https://topic.ftvnews.com.tw/2026election/index2/','kind':'媒体'},
@@ -72,6 +72,8 @@ SOURCES={
 'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
 'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
 'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'},
+'voco':{'name':'VOCO News','url':'https://news.vocofm.com/2026-election/','kind':'媒体'},
+'rti':{'name':'台湾国际广播电台','url':'https://election2026.rti.org.tw/results.html','kind':'媒体'},
 'gvm':{'name':'远见杂志','url':'https://event.gvm.com.tw/2026_rank/vote.html','kind':'媒体'}}
 STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
 DB=Path(os.environ.get('DB_PATH','/data/warroom.sqlite'));DB.parent.mkdir(parents=True,exist_ok=True)
@@ -657,7 +659,52 @@ def poll_published_media(sid):
    print('LIVE MEDIA error',sid,type(e).__name__,str(e)[:160],flush=True)
    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
   time.sleep(delay)
+UDN_BASE='https://udn.com/vote2026/api/'
+UDN_CODES={'tpc':'63000','ntpc':'65000','tyh':'68000','tcc':'66000','tnh':'67000','khc':'64000','klc':'10017','hct':'10018','hch':'10004','mlh':'10005','hlh':'10015','ilh':'10002','kmc':'09020','lcc':'09007','chh':'10007','ntc':'10008','ylh':'10009','cic':'10020','cih':'10010','pth':'10013','tth':'10014','phc':'10016'}
+def udn_parse(doc,observed):
+ if not isinstance(doc,dict):raise ValueError('县市集合无效')
+ out={};bad={}
+ for code,c in doc.items():
+  try:
+   key='mayor:'+UDN_CODES[code];g=MAYORS[key]
+   if city_token(c['city']) not in (city_token(g[0].get('cityOriginal','')),city_token(g[0].get('cityDisplay',''))):raise ValueError('县市不符')
+   sent,total=number(c['station']['active']),number(c['station']['total'])
+   if not 0<sent<=total:raise ValueError('尚无回报')
+   candidates=[]
+   for cand in c['candidate']:
+    val=next((cand[k] for k in ('count','votes','voteCount','tickets') if k in cand),None)
+    candidates.append({**cand,'_votes':val})
+   votes=media_mayor_rows(g,candidates,'number','name','_votes')
+   raw_time=c.get('updatedAt') or c.get('updateTime') or c.get('record_time')
+   ts=stamp(raw_time) if raw_time else stamp(observed)
+   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'source' if raw_time else 'observed'}
+  except (ValueError,TypeError,KeyError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
+def poll_udn():
+ while now()<END:
+  delay=60
+  try:
+   doc=json.loads(media.get('udn',UDN_BASE+'votecounting'))
+   rows,bad=udn_parse(doc,now().isoformat())
+   n=sum(save('udn',k,v)!='stale' for k,v in rows.items());checked=now().isoformat()
+   MEDIA_DIAG['udn']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':UDN_BASE+'votecounting'}
+   STATE['udn']={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'published_media'}
+   # Council and township payloads are not promoted until their schema is verified.
+   print('UDN LIVE',json.dumps(MEDIA_DIAG['udn'],ensure_ascii=False),flush=True)
+   nonempty=next((c for c in doc.values() if isinstance(c,dict) and c.get('candidate')),None)
+   if nonempty is not None:print('UDN candidate sample',json.dumps(media.json_shape(nonempty),ensure_ascii=False)[:3000],flush=True)
+   for endpoint in ('votecounting_member','votecounting_mayor?city=tpc'):
+    try:
+     payload=json.loads(media.get('udn',UDN_BASE+endpoint))
+     print('UDN detail',endpoint,json.dumps(media.json_shape(payload),ensure_ascii=False)[:4500],flush=True)
+    except Exception as e:print('UDN detail error',endpoint,type(e).__name__,str(e)[:100],flush=True)
+  except Exception as e:
+   print('UDN error',type(e).__name__,str(e)[:160],flush=True)
+   STATE['udn']={**STATE['udn'],'state':'degraded','message':'公开接口异常，保留有效票数'}
+   if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
+  time.sleep(delay)
 def poll_media(sid):
+ if sid=='udn':return poll_udn()
  if sid in ('ebc','setn','tvbs','ltn'):
   return poll_published_media(sid)
  # Separate per-source worker: a failed media connection never blocks CEC.
