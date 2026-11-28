@@ -107,11 +107,12 @@ const allocateSeats=function(districts){
   for(const d of pool)ambiguous?set(d,'tie'):set(d,'ready',rank(picked.get(d.id)).filter(x=>x.votes>0),extra.get(d.id))
  }return result
 };
-// PARTY_EMBLEMS is loaded from the locally hosted Island Palette snapshot.
+// Locally hosted Island Palette snapshot; a failed asset must not block live counting.
+const LIVE_PARTY_EMBLEMS=typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS;
 // Reuse embedded, already verified emblems through a single CSS rule per party.
-const partyEmblemKeys=Object.keys(PARTY_EMBLEMS);
+const partyEmblemKeys=Object.keys(LIVE_PARTY_EMBLEMS);
 const partyEmblemStyle=document.createElement('style');
-partyEmblemStyle.textContent=partyEmblemKeys.map((p,i)=>'.party-emblem-'+i+'{background-image:url("'+PARTY_EMBLEMS[p]+'")}').join('\n');
+partyEmblemStyle.textContent=partyEmblemKeys.map((p,i)=>'.party-emblem-'+i+'{background-image:url("'+LIVE_PARTY_EMBLEMS[p]+'")}').join('\n');
 document.head.appendChild(partyEmblemStyle);
 function partyIcon(p){
  const key=partyKey(p),alias=({'绿党':'台湾绿党','无党籍及未经政党推荐':'无党籍'})[key]||key;
@@ -121,7 +122,7 @@ function partyIcon(p){
 function partyLabel(p){return partyIcon(p)+esc(party(p))}
 let seatResults={};
 function updateSeatResults(s){seatResults=category==='council'?allocateSeats(groupKeys('council',city).map(g=>({id:g,seats:groups[g][0].seats,quota:groups[g][0].quota,group:groups[g][0].quotaGroup,rows:groups[g].map(x=>({...x,votes:value(g,x,s)}))}))):{}}
-function seatSlots(g){const a=groups[g]||[],res=seatResults[g],ids=res?.rows||[],reserved=new Set(res?.reserved||[]);return Array.from({length:a[0]?.seats||0},(_,i)=>{const x=a.find(y=>y.id===ids[i]);return x?{name:x.name,party:x.party,logo:PARTY_EMBLEMS[x.party]||'',reserved:reserved.has(x.id)}:null})}
+function seatSlots(g){const a=groups[g]||[],res=seatResults[g],ids=res?.rows||[],reserved=new Set(res?.reserved||[]);return Array.from({length:a[0]?.seats||0},(_,i)=>{const x=a.find(y=>y.id===ids[i]);return x?{name:x.name,party:x.party,logo:LIVE_PARTY_EMBLEMS[x.party]||'',reserved:reserved.has(x.id)}:null})}
 let mapMode='party',mapParty='',mapScaleMax=1,marginLegendParties=[],activeMapId='countySvg',mapDrag=null,ignoreMapClickUntil=0;
 const MAP_IDS=['countySvg','overviewSvg','localSvg','regionalSvg','plainsSvg','mountainSvg'],mapViews=new Map();
 const clamp=(x,min,max)=>Math.max(min,Math.min(max,x));
