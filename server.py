@@ -69,7 +69,7 @@ SOURCES={
 'tvbs':{'name':'TVBS','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_TVBS.txt','kind':'媒体'},
 'setn':{'name':'三立新闻','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_SET.txt','kind':'媒体'},
 'ebc':{'name':'东森新闻','url':'https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json','kind':'媒体'},
-'cti':{'name':'中天新闻','url':'https://ctinews.com/','kind':'媒体'},
+'cti':{'name':'中天新闻','url':'https://ctinews.com/election/live','kind':'媒体报票','interval':60},
 'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
 'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
 'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'},
@@ -1014,7 +1014,102 @@ def poll_newtalk():
    STATE['newtalk']={**STATE['newtalk'],'state':'degraded','message':'接口异常，保留最后有效票数','checked_at':checked}
   print('NEWTALK LIVE',json.dumps(MEDIA_DIAG['newtalk'],ensure_ascii=False),flush=True)
   time.sleep(delay)
+CTI_BASE='https://ctinews.com/election/live'
+def cti_state(body):
+ # Nuxt serializes its public state as a devalue reference table. Decode only
+ # the known election state, never execute scripts or decode the static roster.
+ m=re.search(r'<script\b[^>]*\bid=["\x27]__NUXT_DATA__["\x27][^>]*>(.*?)</script>',body,re.S|re.I)
+ if not m:raise ValueError('中天页面缺少实时状态')
+ a=json.loads(m.group(1))
+ if not isinstance(a,list) or not 2<=len(a)<=100000:raise ValueError('中天状态结构无效')
+ memo={};active=set()
+ def decode(i,depth=0):
+  if type(i)!=int or not 0<=i<len(a) or depth>80:raise ValueError('中天状态引用无效')
+  if i in memo:return memo[i]
+  if i in active:raise ValueError('中天状态循环引用')
+  active.add(i);v=a[i]
+  if isinstance(v,dict):out={k:decode(j,depth+1) for k,j in v.items()}
+  elif isinstance(v,list):
+   if v and isinstance(v[0],str):
+    if v[0] in ('Reactive','ShallowReactive','Ref','ShallowRef') and len(v)==2:out=decode(v[1],depth+1)
+    else:raise ValueError('中天实时状态含未知类型')
+   else:out=[decode(j,depth+1) for j in v]
+  else:out=v
+  active.remove(i);memo[i]=out;return out
+ # Only follow the state pointer, not the whole app (which includes unrelated sets).
+ root=a[1]
+ if not isinstance(root,dict) or 'state' not in root:raise ValueError('中天页面根结构不符')
+ state=decode(root['state'])
+ live=state.get('$slive')
+ if not isinstance(live,dict):raise ValueError('中天尚无实时数据')
+ return live
+def cti_parse_state(live,category,county=None):
+ # Locate explicit settings and reported race objects in the live state alone.
+ def walk(x):
+  if isinstance(x,dict):
+   yield x
+   for v in x.values():yield from walk(v)
+  elif isinstance(x,list):
+   for v in x:yield from walk(v)
+ objects=list(walk(live))
+ settings=[x for x in objects if all(k in x for k in ('mode','phase','updatedAt'))]
+ if len(settings)!=1:raise ValueError('中天缺少唯一实时设置')
+ cfg=settings[0];mode=str(cfg['mode']).lower();phase=str(cfg['phase']).lower()
+ # Accept only explicitly live/real operating modes, never demo, replay or test.
+ if mode not in ('live','real','production','official','manual','normal','counting','actual') or any(x in mode+' '+phase for x in ('demo','mock','test','simulat','replay','preview','practice')):raise ValueError('中天非已验证正式报票模式: '+mode+' / '+phase)
+ ts=stamp(cfg['updatedAt'])
+ out={};bad={};seen={}
+ for x in objects:
+  if not all(k in x for k in ('raceId','reported','candidates','county','progress')):continue
+  try:
+   rid=x['raceId'];m=re.fullmatch(r'mayor-(\d{5})' if category=='mayor' else r'councilor-(\d{5})-(\d{1,3})',rid)
+   if not m:continue
+   code=m[1]
+   if county and code!=county:continue
+   key='mayor:'+code if category=='mayor' else 'council:'+code+':'+m[2].zfill(2)
+   g=GROUP[key]
+   if str(x['county']['code'])!=code or city_token(x['county']['name']) not in (city_token(g[0].get('cityOriginal','')),city_token(g[0].get('cityDisplay',''))):raise ValueError('县市不符')
+   if x['reported'] is not True:raise ValueError('尚无有效回报')
+   c=x['candidates']
+   if not isinstance(c,list) or any(type(y.get('votes'))!=int or y['votes']<0 for y in c):raise ValueError('候选人票数不完整')
+   votes=media_mayor_rows(g,c,'no','name','votes')
+   # The published progress.counted is total candidate votes, not precincts.
+   if number(x['progress']['counted'])!=sum(votes.values()):raise ValueError('候选人合计与发布总票不符')
+   if key in seen:
+    if seen[key]!=votes:out.pop(key,None);raise ValueError('同页重复选区票数冲突')
+    continue
+   seen[key]=votes
+   out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'CTI live page','time_basis':'source'}
+  except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad,{'mode':mode,'phase':phase,'updated_at':ts}
+def poll_cti():
+ codes=[k.split(':')[1] for k in MAYORS];cursor=0
+ while now()<END:
+  delay=60;counts={};bad={};metadata={}
+  jobs=[('mayor',None,CTI_BASE+'?region=%E5%85%AD%E9%83%BD&tab=mayor')]
+  # Four county pages per round, reusing the source's own route convention.
+  for _ in range(4):
+   code=codes[cursor%len(codes)];cursor+=1
+   jobs.append(('council',code,CTI_BASE+'/map/councilor/'+code))
+  for category,code,url in jobs:
+   try:
+    live=cti_state(media.get('cti',url))
+    rows,reject,meta=cti_parse_state(live,category,code)
+    metadata[category]=meta
+    counts[category]=counts.get(category,0)+sum(save('cti',k,p)!='stale' for k,p in rows.items())
+    for k,v in reject.items():bad[k]=bad.get(k,0)+v
+   except Exception as e:
+    error=str(e)[:180];bad[error]=bad.get(error,0)+1
+    if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
+     delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));break
+   time.sleep(1)
+  n=sum(counts.values());checked=now().isoformat()
+  MEDIA_DIAG['cti']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'categories':counts,'rejected':bad,'metadata':metadata,'url':CTI_BASE}
+  STATE['cti']={'state':'ok' if n else 'degraded','message':f'本轮县市长 {counts.get("mayor",0)}、议员 {counts.get("council",0)} 个有效地区' if n else '中天暂未返回通过校验的实时票数','checked_at':checked,'provenance':'published_media'}
+  print('CTI LIVE',json.dumps(MEDIA_DIAG['cti'],ensure_ascii=False),flush=True)
+  time.sleep(delay)
 def poll_media(sid):
+ if sid=='cti':return poll_cti()
  if sid=='newtalk':return poll_newtalk()
  if sid=='cna':return poll_cna()
  if sid=='voco':return poll_voco()
