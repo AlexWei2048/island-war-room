@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit,urljoin
 
 HOSTS={'udn':['udn.com'],'cna':['cna.com.tw'],'ltn':['ltn.com.tw'],'ftv':['ftvnews.com.tw'],'tvbs':['tvbs.com.tw'],'setn':['setn.com'],'ebc':['ebc.net.tw'],'cti':['ctinews.com'],'cts':['cts.com.tw'],'mirror':['mnews.tw'],'knews':['knews.com.tw','kmedia.com.tw']}
-LANDING={'udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
+LANDING={'ebc':'https://2026vote.ebc.net.tw/','cti':'https://ctinews.com/election/','udn':'https://udn.com/vote2026/open','cna':'https://www.cna.com.tw/topic/newstopic/5144.aspx','ltn':'https://election.ltn.com.tw/2026/','ftv':'https://topic.ftvnews.com.tw/2026election/index2/','knews':'https://event.knews.com.tw/2026election'}
 def allowed(sid,url):
  u=urlsplit(url);host=u.hostname or ''
  return u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and any(host==d or host.endswith('.'+d) for d in HOSTS.get(sid,[]))
@@ -38,6 +38,36 @@ def hints(sid,base,body):
    if re.search(r'(?i)(?:\.json$|/api/|/(?:vote|election|count|result)[^/]*\.js$)',parts.path) and not re.search(r'(?i)analytics|tracking|advert|jquery',parts.path):out.add(u)
   except ValueError:continue
  return sorted(out)[:20]
+# Candidate URLs are read-only probes, never activated without verification.
+PROBES={'ebc':['https://2026vote.ebc.net.tw/vote'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history']}
+def inspect_public(sid):
+ urls=[LANDING[sid]]+PROBES.get(sid,[])
+ report=[];links=set();assets=set()
+ for u in urls:
+  try:
+   b=get(sid,u)
+   item={'url':u,'bytes':len(b),'status':'reachable'}
+   try:
+    j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__)
+   except ValueError:
+    parser=Assets();parser.feed(b)
+    for v in parser.urls:
+     try:
+      x=urljoin(u,v);a=urlsplit(x)
+      if allowed(sid,x) and a.path.endswith('.js') and not re.search(r'(?i)jquery|analytics|tracking|gtm|advert|bootstrap|polyfill|vendor',a.path):assets.add(x)
+     except ValueError:continue
+    links.update(hints(sid,u,b))
+   report.append(item)
+  except urllib.error.HTTPError as e:report.append({'url':u,'http':e.code})
+  except Exception as e:report.append({'url':u,'error':type(e).__name__})
+ # Read at most two public first-party scripts, favor application bundles.
+ scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)vote|election|main|app|open|result|index',urlsplit(u).path)),u))[:2]
+ for u in scripts:
+  try:
+   b=get(sid,u);links.update(hints(sid,u,b));report.append({'script':u,'bytes':len(b)})
+  except urllib.error.HTTPError as e:report.append({'script':u,'http':e.code})
+  except Exception as e:report.append({'script':u,'error':type(e).__name__})
+ return {'probes':report,'candidate_links':sorted(links)[:25],'script_count':len(assets)}
 def field(obj,path):
  if not isinstance(path,str) or not path:raise ValueError('缺少字段映射')
  for part in path.split('.'):

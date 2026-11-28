@@ -358,8 +358,8 @@ def poll_media(sid):
      next_probe=time.monotonic()+600
      url=media.LANDING[sid]
      try:
-      body=media.get(sid,url);links=media.hints(sid,url,body)
-      MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'page_reachable','candidate_links':links}
+      details=media.inspect_public(sid)
+      MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'discovery_only',**details}
       print('MEDIA discovery',sid,json.dumps(MEDIA_DIAG[sid],ensure_ascii=False),flush=True)
      except Exception as e:
       MEDIA_DIAG[sid]={'checked_at':now().isoformat(),'state':'page_unavailable','error':type(e).__name__}

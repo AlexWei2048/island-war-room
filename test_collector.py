@@ -139,4 +139,11 @@ class CollectorTests(unittest.TestCase):
   self.assertFalse(media.allowed('udn','https://udn.com.example.org/api/votes'))
   self.assertFalse(media.allowed('udn','https://udn.com@evil.example/api/votes'))
   self.assertEqual(media.hints('udn','https://udn.com/vote2026/open','<a href="/api/results.json">data</a><a href="https://evil.example/api/data">x</a>'),['https://udn.com/api/results.json'])
+ def test_public_discovery_script(self):
+  import media
+  page='<script src="/assets/app.js"></script>'
+  with patch.object(media,'get',side_effect=[page,'const endpoint="/api/election/results.json";']):
+   r=media.inspect_public('udn')
+   self.assertIn('https://udn.com/api/election/results.json',r['candidate_links'])
+   self.assertEqual(r['script_count'],1)
 if __name__=='__main__':unittest.main()
