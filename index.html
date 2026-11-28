@@ -756,6 +756,23 @@ function localRace(g,s){
 // Hualien Election Commission final 2026-11-24, p.3: https://www.cec.gov.tw/api/file/caf7c010-dc2b-432e-98c2-fcfa1d49158c.pdf
 // Lienchiang Election Commission figures reproduced by Nangan Township government: https://www.nankan.gov.tw/Chhtml/Detail/2221?mcid=114578
 const verifiedElectorate2026={"council:10002:08":44384,"council:10002:11":2504,"council:10013:08":4491,"township:10013:10013080":18548,"township:10013:10013210":15218,"township:10013:10013270":2746,"township:10013:10013280":5550,"council:10014:04":14006,"council:10014:10":5319,"township:10014:10014030":6593,"township:10014:10014050":6238,"township:10014:10014090":9177,"township:10009:10009030":58400,"township:10009:10009050":22921,"township:10009:10009120":20974,"council:10005:02":31534,"township:10005:10005060":28848,"township:10005:10005090":26058,"township:10005:10005170":3583,"council:65000:10":50235,"township:68000:68000130":10505,"township:10007:10007140":25982,"township:10007:10007150":28437,"township:10007:10007170":34316,"township:10007:10007230":26036,"council:64000:06":154359,"township:10015:10015100":8190,"township:09007:09007010":6359,"township:09007:09007020":2521,"township:09007:09007030":1465};
+// CEC 2026-11-24 final county electorates: https://info.cec.gov.tw/vote2026/static/file/3cb3594fba5449fd80a96fce4b4fe1d3.pdf
+// Each entry is [official total electorate, number of districts in this partition].
+// Subtracting the other districts' verified valid votes yields a conservative upper bound, NOT an exact electorate.
+const countyElectoratePartitions2026={"council:10004":[479090,14],"township:10004":[478966,13],"council:66000":[2368839,17],"council:10008":[399972,8],"council:10010":[412830,7],"township:10010":[412641,18],"township:10016":[92117,6],"township:64000":[7345,3]};
+function provenElectorateUpperBounds(groupMap,cec,electorate){
+ const out={};
+ for(const [prefix,[total,count]] of Object.entries(countyElectoratePartitions2026)){
+  const districts=Object.keys(groupMap).filter(g=>g.startsWith(prefix+':'));
+  if(districts.length!==count||districts.some(g=>!completeCount(cec.data?.[g],groupMap[g])))continue;
+  const valid=Object.fromEntries(districts.map(g=>[g,groupMap[g].reduce((a,r)=>a+cec.data[g].rows[r.id],0)]));
+  const lower=Object.fromEntries(districts.map(g=>[g,Number.isInteger(electorate[g])&&electorate[g]>=valid[g]?electorate[g]:valid[g]]));
+  const sum=Object.values(lower).reduce((a,b)=>a+b,0);
+  if(sum>total)continue;
+  for(const g of districts)out[g]=total-sum+lower[g];
+ }
+ return out;
+}
 const completeCount=(d,rows)=>!!d&&!d.partial&&Number.isInteger(d.total)&&d.total>0&&d.sent===d.total&&rows.length>0&&rows.every(x=>Number.isInteger(d.rows?.[x.id])&&d.rows[x.id]>=0);
 const confirmedOfficialMark=(d,rows,r)=>completeCount(d,rows)&&d.marks_available===true&&rows.some(x=>x.id===r.id)?d.marks?.[r.id]||'':'';
 // Compute results only from complete CEC counts. Never use a media call or an unfinished quota pool.
@@ -851,6 +868,18 @@ function completedCountMarks(groupMap,cec,allocate,electorate=verifiedElectorate
   const raw=new Set(rank(eligible).slice(0,seats).map(r=>r.id));
   for(const r of rows)marks[r.id]=winners.has(r.id)?(marks[r.id]||(selected.includes(r)&&!raw.has(r.id)?'●':'◎')):equal&&!eligible.includes(r)?'<':'×';
   result[g]=marks;
+ }
+ // Where exact electorates are unavailable, a mathematically sufficient official upper bound
+ // can establish winners, but failure to clear an upper bound cannot establish defeat.
+ const bounds=provenElectorateUpperBounds(groupMap,cec,electorate);
+ for(const [g,rows] of Object.entries(groupMap)){
+  const d=cec.data?.[g],first=rows[0],n=bounds[g],seats=first?.category==='council'?Number(first.seats):1;
+  if(!completeCount(d,rows)||Number.isInteger(electorate[g])||!Number.isInteger(n)||n<=0||!Number.isInteger(seats)||seats<1||rows.length>seats||Object.keys(result[g]||{}).length)continue;
+  if(first.category==='council'){
+   const q=Number(first.quota);
+   if(!Number.isInteger(q)||q<0||first.quotaGroup&&q>0||rows.some(r=>!['男','女'].includes(r.gender))||rows.filter(r=>r.gender==='男').length>seats-q||rows.some(r=>d.rows[r.id]*seats*10<n))continue;
+  }else if(rows.length!==1||d.rows[rows[0].id]*5<n)continue;
+  result[g]=Object.fromEntries(rows.map(r=>[r.id,'◎']));
  }
  return result;
 }
