@@ -1430,7 +1430,7 @@ BACKUP_STATUS={'state':'pending'}
 def backup_database():
  directory=DB.parent/'backups';directory.mkdir(exist_ok=True)
  # A consistent online SQLite backup, rotating two slots on the existing volume.
- slot=int(now().timestamp()//3600)%2
+ slot=int(now().timestamp()//(3600 if now()<END else 86400))%2
  dest=directory/f'warroom-{slot}.sqlite';temp=directory/f'warroom-{slot}.tmp'
  size=DB.stat().st_size
  if shutil.disk_usage(directory).free<max(32*1024*1024,size*2):raise OSError('insufficient backup disk space')
