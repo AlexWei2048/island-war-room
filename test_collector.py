@@ -335,4 +335,13 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(s.cti_parse_state(live,'mayor')[0])
    live['settings']['mode']='demo'
    with self.assertRaises(ValueError):s.cti_parse_state(live,'mayor')
+ def test_udn_rotation_all_counties(self):
+  codes=list(s.UDN_CODES);cursor=0;seen=set()
+  for _ in range(3):
+   batch,cursor=s.udn_batch_codes(codes,cursor)
+   self.assertEqual(len(batch),8)
+   self.assertEqual(len(set(batch)),8)
+   seen.update(batch)
+  self.assertEqual(seen,set(codes))
+  self.assertEqual(cursor,24)
 if __name__=='__main__':unittest.main()
