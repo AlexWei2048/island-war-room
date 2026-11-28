@@ -361,6 +361,83 @@ def poll_category(category):
  if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留最后有效数据'}
 MEDIA_DIAG={}
 MEDIA_CONFIG=Path(os.environ.get('MEDIA_CONFIG_PATH',str(DB.parent/'media-feeds.json')))
+def kaivote_parse(doc):
+ # Real schema-2 envelope verified by production probe. Nested records are
+ # accepted only when their geography, current timestamp and entire roster match.
+ if not isinstance(doc,dict) or doc.get('schema')!=2:raise ValueError('未知开票网 schema')
+ if doc.get('stage')=='prior':return {},{}
+ if doc.get('stage') not in ('count','counting','live','final','complete','completed','finished'):raise ValueError('非本届即时计票阶段')
+ if doc.get('year') is not None and str(doc['year'])!='2026':raise ValueError('非2026年结果')
+ generated=stamp(doc.get('generatedAt'))
+ def get(obj,*keys):
+  return next((obj[k] for k in keys if k in obj and obj[k] is not None),None)
+ def token(v):
+  return norm(v).translate(str.maketrans({'縣':'县','區':'区','鄉':'乡','鎮':'镇','東':'东','蘭':'兰','蓮':'莲','義':'义','雲':'云','門':'门','連':'连','園':'园','萬':'万','鳳':'凤','龜':'龟','龍':'龙','橋':'桥','豐':'丰'}))
+ def equal(a,b):
+  a,b=token(a),token(b)
+  return a==b or (a.isdigit() and b.isdigit() and int(a)==int(b))
+ groups={**GROUP,**MAYOR_TOWNS}
+ geographic={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
+ def match(cat,key,g,context):
+  parts=key.split(':');county=parts[1];row=g[0]
+  ct=[county,row.get('cityOriginal'),row.get('cityDisplay'),row.get('cecCityOriginal')]
+  if any(equal(x,key) for x in context):return True
+  if cat in ('town','mayor-town') and any(equal(x,county+parts[-1][-3:]) for x in context):return True
+  if not any(equal(x,v) for x in context for v in ct if v):return False
+  if cat=='mayor':return True
+  if cat=='council':
+   n=parts[-1]
+   if not n.isdigit():return False
+   targets=[n,'第'+str(int(n))+'選區','第'+str(int(n))+'選舉區',row.get('district')]
+  else:
+   geo=row if cat=='mayor-town' else geographic.get(key,{})
+   targets=[parts[-1][-3:],geo.get('townOriginal'),geo.get('townDisplay')]
+  return any(equal(x,v) for x in context for v in targets if v)
+ def candidate_rows(obj):
+  for field in ('candidates','rows','results','candidateVotes','candidateResults','votes'):
+   val=obj.get(field)
+   if isinstance(val,list) and val and all(isinstance(x,dict) and get(x,'name','candidateName','cand_name','姓名') is not None for x in val):return val
+   if isinstance(val,dict) and val and all(isinstance(x,dict) and get(x,'name','candidateName','cand_name','姓名') is not None for x in val.values()):return [{**x,'_key':k} for k,x in val.items()]
+  return None
+ def validate(obj,cands,g):
+  expected={r['number']:r for r in g};votes={}
+  for c in cands:
+   no=number(get(c,'number','no','candNo','candidateNo','cand_no','號次','_key'));r=expected.get(no)
+   if not r or r['id'] in votes or norm(get(c,'name','candidateName','cand_name','姓名'))!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人名单不符')
+   votes[r['id']]=number(get(c,'votes','vote','voteCount','count','tks','得票數'))
+  if set(votes)!={r['id'] for r in g}:raise ValueError('候选人名单不完整')
+  sent=get(obj,'sent','received','reported','boxesSent','stationsReported','tbox_rcv');total=get(obj,'total','expected','boxesTotal','stationsTotal','tbox_tot')
+  if sent is None and total is None:
+   if not any(votes.values()):raise ValueError('尚无有效票数')
+  elif sent is None or total is None:raise ValueError('回报进度字段不完整')
+  else:
+   sent,total=number(sent),number(total)
+   if not 0<sent<=total:raise ValueError('尚无有效回报')
+  ts=get(obj,'updatedAt','asOf','as_of','updated','record_time','timestamp')
+  ts=stamp(ts) if ts is not None else generated
+  return {'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished'}
+ out={};bad={};seen=set()
+ for field,cat in [('mayors','mayor'),('mayorTowns','mayor-town'),('council','council'),('townMayors','town')]:
+  expected=[(k,g) for k,g in groups.items() if g[0]['category']==cat]
+  def walk(obj,path=()):
+   if isinstance(obj,list):
+    for item in obj:walk(item,path)
+   elif isinstance(obj,dict):
+    ctx=path+tuple(str(obj[k]) for k in ('county','countyCode','city','cityCode','countyName','cityName','district','districtId','districtCode','districtNo','districtName','town','townCode','townName','township','townshipCode','area','areaCode','code','id','name') if isinstance(obj.get(k),(str,int)))
+    cs=candidate_rows(obj)
+    if cs:
+     matches=[(k,g) for k,g in expected if match(cat,k,g,ctx)]
+     if len(matches)!=1:bad[field]=bad.get(field,0)+1;return
+     k,g=matches[0]
+     if k in seen:out.pop(k,None);bad[field]=bad.get(field,0)+1;return
+     seen.add(k)
+     try:out[k]=validate(obj,cs,g)
+     except (ValueError,TypeError,KeyError):bad[field]=bad.get(field,0)+1
+     return
+    for k,v in obj.items():
+     if isinstance(v,(dict,list)):walk(v,ctx+(str(k),))
+  walk(doc.get(field,{}))
+ return out,bad
 def poll_kaivote():
  etag=None
  while now()<END:
@@ -376,17 +453,22 @@ def poll_kaivote():
      if isinstance(x,dict):return {str(k):shape(v,depth+1) for k,v in list(x.items())[:3]}
      if isinstance(x,list):return [shape(x[0],depth+1)] if x else []
      return x if isinstance(x,(int,float,bool)) or x is None else str(x)[:100]
-    diag={'checked_at':now().isoformat(),'state':'schema_pending','bytes':len(raw),'keys':list(doc) if isinstance(doc,dict) else [],'sample':shape(doc)}
+    rows,bad=kaivote_parse(doc)
+    valid=sum(save('kaivote',k,v)!='stale' for k,v in rows.items())
+    diag={'checked_at':now().isoformat(),'state':'validated' if valid else 'no_valid_rows','bytes':len(raw),'keys':list(doc),'stage':doc.get('stage'),'valid':valid,'rejected':bad}
+    if not valid:diag['sample']={k:shape(doc.get(k),0) for k in ('mayors','mayorTowns','council','townMayors')}
     MEDIA_DIAG['kaivote']=diag
-    print('KAIVOTE schema',json.dumps(diag,ensure_ascii=False)[:12000],flush=True)
-    STATE['kaivote']={'state':'waiting','message':'公开API可访问，字段及本届有效票数待验证','checked_at':diag['checked_at']}
+    print('KAIVOTE',json.dumps(diag,ensure_ascii=False)[:12000],flush=True)
+    STATE['kaivote']={'state':'ok' if valid else 'waiting','message':f'本轮 {valid} 个地区通过校验' if valid else '公开API可访问，等待有效票数','checked_at':diag['checked_at'],'provenance':'cec_republished'}
     etag=res.headers.get('ETag')
   except urllib.error.HTTPError as e:
    if e.code!=304:
+    STATE['kaivote']={**STATE['kaivote'],'state':'degraded','message':'开票网接口异常，保留最后有效票数'}
     MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','http':e.code}
     print('KAIVOTE HTTP',e.code,flush=True)
     if e.code in (429,503):time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
   except Exception as e:
+   STATE['kaivote']={**STATE['kaivote'],'state':'degraded','message':'开票网接口或字段校验异常，保留最后有效票数'}
    MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','error':type(e).__name__,'message':str(e)[:100]}
    print('KAIVOTE error',type(e).__name__,str(e)[:100],flush=True)
   time.sleep(30 if now()>=START else 60)
@@ -447,7 +529,8 @@ def latest_uncached():
  for sid in media.HOSTS:
   if result[sid]['data'] and result[sid]['state']=='unconfigured':result[sid].update(state='degraded',message='保留上一轮已验证票数')
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
- result['cec']['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':COLLECTION.get('mayor-town',{}).get('covered',0)}
+ for sid in ('cec','kaivote'):
+  result[sid]['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':sum(s==sid and d in MAYOR_TOWNS for s,d,_ in items)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
  result['cec']['coverage']['town']['configured']=len({**TOWN_PROBE_PAGES,**TOWN_PAGES})
  result['cec']['coverage']['town']['directory_confirmed']=len(TOWN_PAGES)
@@ -460,13 +543,13 @@ def latest():
    raw=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
    LATEST_CACHE.update(at=time.monotonic(),payload=payload,json=raw,gzip=gzip.compress(raw,compresslevel=3))
   return LATEST_CACHE['payload']
-def mayor_town_latest(county):
+def mayor_town_latest(county,source='cec'):
  parent='mayor:'+county
  keys={k:g for k,g in MAYOR_TOWNS.items() if g[0]['parentDistrict']==parent}
  if parent not in MAYORS:raise ValueError('unknown county')
  with connect() as db:
-  rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' AND district LIKE ? GROUP BY district) a ON s.rowid=a.id",('mayor-town:'+county+':%',)).fetchall()
-  checks={d:(c,s) for d,c,s in db.execute("SELECT district,checked,stamp FROM checks WHERE source='cec' AND district LIKE ?",('mayor-town:'+county+':%',))}
+  rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source=? AND district LIKE ? GROUP BY district) a ON s.rowid=a.id",(source,'mayor-town:'+county+':%')).fetchall()
+  checks={d:(c,s) for d,c,s in db.execute("SELECT district,checked,stamp FROM checks WHERE source=? AND district LIKE ?",(source,'mayor-town:'+county+':%'))}
  out={}
  for key,body in rows:
   if key not in keys:continue
@@ -476,7 +559,7 @@ def mayor_town_latest(county):
   # No local mayor winner status: these are geographical subdivisions only.
   item.pop('marks',None);item.pop('marks_available',None)
   out[g['mapId']]=item
- return {'source':'cec','category':'mayor-town','county':county,'configured':len(keys),'validated':len(out),'data':out}
+ return {'source':source,'category':'mayor-town','county':county,'configured':len(keys),'validated':len(out),'data':out}
 class Handler(BaseHTTPRequestHandler):
  def reply(self,obj,typ='application/json; charset=utf-8',status=200,cache='no-store',precompressed=None):
   b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()
@@ -502,7 +585,9 @@ class Handler(BaseHTTPRequestHandler):
   if u.path=='/api/mayor-towns':
    county=q.get('county',[''])[0]
    if not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS:return self.reply({'error':'invalid county'},status=400)
-   return self.reply(mayor_town_latest(county))
+   source=q.get('source',['cec'])[0]
+   if source not in ('cec','kaivote'):return self.reply({'error':'invalid source'},status=400)
+   return self.reply(mayor_town_latest(county,source))
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]
    if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)

@@ -153,4 +153,21 @@ class CollectorTests(unittest.TestCase):
    r=media.inspect_public('udn')
    self.assertIn('https://udn.com/api/election/results.json',r['candidate_links'])
    self.assertEqual(r['script_count'],1)
+ def test_kaivote_reject_prior_and_replay(self):
+  self.assertEqual(s.kaivote_parse({'schema':2,'stage':'prior','generatedAt':None}),({},{}))
+  with self.assertRaises(ValueError):s.kaivote_parse({'schema':2,'stage':'replay','generatedAt':'2026-11-28T16:05:00+08:00'})
+ def test_kaivote_full_roster_and_source_isolation(self):
+  key='mayor:63000';g=s.GROUP[key]
+  candidates=[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]
+  doc={'schema':2,'stage':'count','generatedAt':'2026-11-28T16:05:00+08:00','mayors':{'63000':{'sent':1,'total':2,'candidates':candidates}}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,bad=s.kaivote_parse(doc)
+   self.assertEqual(set(rows[key]['rows']),{r['id'] for r in g})
+   self.assertEqual(rows[key]['provenance'],'cec_republished')
+   candidates[0]['name']='错名'
+   self.assertNotIn(key,s.kaivote_parse(doc)[0])
+  town='mayor-town:63000:010'
+  s.save('kaivote',town,{'as_of':'2026-11-28T16:05:00+08:00','sent':1,'total':2,'rows':{'a':42}})
+  self.assertEqual(s.mayor_town_latest('63000','kaivote')['data']['township:63000:63000010']['rows'],{'a':42})
+  self.assertNotEqual(s.mayor_town_latest('63000')['data'].get('township:63000:63000010',{}).get('rows'),{'a':42})
 if __name__=='__main__':unittest.main()

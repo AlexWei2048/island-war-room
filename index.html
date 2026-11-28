@@ -157,7 +157,7 @@ function mapMetric(keys,s){
 function metricFill(v,max){const f=clamp(v/Math.max(1,max),0,1),a=[220,236,240],b=[17,107,124];return 'rgb('+a.map((x,i)=>Math.round(x+(b[i]-x)*f)).join(',')+')'}
 function mapFill(m){return m.kind==='metric'?metricFill(m.value,mapScaleMax):m.fill}
 let mayorTownMode=true,mayorTownData=null,mayorTownLoading='',mayorTownSelected='',mayorTownLast=0,mayorTownError='';
-const mayorTownDetailActive=()=>category==='mayor'&&!!city&&source==='cec';
+const mayorTownDetailActive=()=>category==='mayor'&&!!city&&['cec','kaivote'].includes(source);
 const mayorTownActive=()=>mayorTownDetailActive()&&mayorTownMode;
 function mayorTownMetric(d,rows,mode,selectedParty){
  if(!d||!rows.length||!rows.every(r=>Number.isInteger(d.rows?.[r.id])&&d.rows[r.id]>=0))return {kind:'missing',fill:'#c8d2dc',label:'等待有效回报'};
@@ -169,13 +169,13 @@ function mayorTownMetric(d,rows,mode,selectedParty){
  return {kind:'party',party:leader.r.party,fill:color(leader.r.party),label:leader.r.name+' · '+party(leader.r.party)+' '+fmt(leader.v)+'票'};
 }
 function mayorTownRows(){return groups['mayor:'+countyInfo[city]?.code]||[]}
-function mayorTownPayload(){return mayorTownData?.county===countyInfo[city]?.code?mayorTownData:null}
+function mayorTownPayload(){return mayorTownData?.county===countyInfo[city]?.code&&mayorTownData?.source===source?mayorTownData:null}
 function loadMayorTown(){
  if(!mayorTownDetailActive())return;
- const code=countyInfo[city]?.code;
+ const code=countyInfo[city]?.code,src=source;
  if(!code||mayorTownLoading||mayorTownPayload()&&Date.now()-mayorTownLast<10000)return;
  mayorTownLoading=code;
- timedFetch('/api/mayor-towns?county='+encodeURIComponent(code),12000,{cache:'no-store'}).then(d=>{if(d.category!=='mayor-town'||d.source!=='cec'||d.county!==code||!d.data)throw Error('schema');if(countyInfo[city]?.code===code){mayorTownData=d;mayorTownLast=Date.now();mayorTownError='';if(mayorTownDetailActive())render()}}).catch(()=>{if(countyInfo[city]?.code===code){mayorTownError='乡镇细分接口暂不可用，保留已取得数据';if(mayorTownDetailActive())drawMayorTownDetail()}}).finally(()=>{mayorTownLoading=''})
+ timedFetch('/api/mayor-towns?county='+encodeURIComponent(code)+'&source='+encodeURIComponent(src),12000,{cache:'no-store'}).then(d=>{if(d.category!=='mayor-town'||d.source!==src||d.county!==code||!d.data)throw Error('schema');if(countyInfo[city]?.code===code&&source===src){mayorTownData=d;mayorTownLast=Date.now();mayorTownError='';if(mayorTownDetailActive())render()}}).catch(()=>{if(countyInfo[city]?.code===code&&source===src){mayorTownError='乡镇细分接口暂不可用，保留已取得数据';if(mayorTownDetailActive())drawMayorTownDetail()}}).finally(()=>{mayorTownLoading=''})
 }
 function townVoteSummary(f,rows,payload){
  const d=payload?.data?.[f.id],valid=!!d&&rows.length>0&&rows.every(r=>Number.isInteger(d.rows?.[r.id])&&d.rows[r.id]>=0);
@@ -191,7 +191,7 @@ function drawMayorTownSummary(list,rows,payload){
 }
 function exportMayorTown(){
  const payload=mayorTownPayload(),list=localData?.county===city?localData.town:[],rows=mayorTownRows(),out=[['县市','乡镇市区','号次','候选人','政党','得票数','得票率(%)','有效票合计','投开票所已回报','投开票所应回报','来源更新时间','来源','计票状态']];
- for(const f of list){const x=townVoteSummary(f,rows,payload);for(const r of rankCandidates(rows,x.valid?x.d.rows:{})){const v=x.valid?x.d.rows[r.id]:null;out.push([city,f.name,r.number,r.name,party(r.party),v,v!==null&&x.sum>0?(100*v/x.sum).toFixed(4):'',x.sum,x.valid?x.d.sent:'',x.valid?x.d.total:'',x.valid?(x.d.source_updated_at||x.d.as_of||''):'','中选会',x.valid?'已回报':'待回报'])}}
+ for(const f of list){const x=townVoteSummary(f,rows,payload);for(const r of rankCandidates(rows,x.valid?x.d.rows:{})){const v=x.valid?x.d.rows[r.id]:null;out.push([city,f.name,r.number,r.name,party(r.party),v,v!==null&&x.sum>0?(100*v/x.sum).toFixed(4):'',x.sum,x.valid?x.d.sent:'',x.valid?x.d.total:'',x.valid?(x.d.source_updated_at||x.d.as_of||''):'',current().name||source,x.valid?'已回报':'待回报'])}}
  const url=URL.createObjectURL(new Blob(['\ufeff'+out.map(r=>r.map(csvField).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='岛屿战情室-2026-'+city+'-县市长乡镇得票.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function townResultCard(x,rows){
@@ -570,7 +570,7 @@ function render(){
  const select=$('districtFilter');select.hidden=category==='council';$('clearCouncilLocation').hidden=!(councilLocal()&&localFilter);if(local){const keys=groupKeys(category,city).sort((a,b)=>groups[a][0].district.localeCompare(groups[b][0].district,'zh-CN',{numeric:true}));if(category!=='council'){const opt='<option value="">全部选区</option>'+keys.map(g=>'<option value="'+esc(g)+'">'+esc(scopeOption(g))+'</option>').join('');if(select.innerHTML!==opt)select.innerHTML=opt;select.value=localFilter} $('districtHint').textContent=keys.length?(category==='council'?(localFilter?'已定位：'+scopeOption(localFilter)+' · 全部选区仍展示':'默认展示全部选区 · 地图与票数表双向联动'):'点击地图可定位到单一选区'):'该县市没有此类别选举'}
  $('races').classList.toggle('county-directory',overview);$('races').classList.toggle('local-races',local);$('races').classList.toggle('council-races',councilLocal());
  if(overview)district='';else if(councilLocal()){if(!gs.includes(district))district='';}else if(!district||!gs.includes(district))district=gs[0]||'';
- $('races').innerHTML=overview?directoryCards(s,matched):local?(gs.map(g=>localRace(g,s)).join('')||'<div class="empty">'+(all.length?'没有符合条件的选区':'该县市没有此类别选举，可返回县市总览。')+'</div>'):gs.map(g=>{let a=candidates(g),d=s.data?.[g],sum=d?Object.values(d.rows).reduce((n,v)=>n+v,0):0;return '<article class="race"><div class="rhead"><h3>'+esc(a[0].district)+'</h3><div class="race-actions">'+watchButton(g)+(category==='mayor'&&source==='cec'&&!city?'<button data-mayor-breakdown="'+esc(a[0].cityDisplay)+'">乡镇得票 →</button>':'')+'<button data-district="'+esc(g)+'">对照</button></div></div><p class="small">'+statusPill(d)+(d?esc(progressText(d)+' · '+d.as_of.slice(11,19)+' · 按得票排序'):'等待票数 · 按号次排序')+(a[0].seats?' · '+a[0].seats+'席':'')+'</p>'+a.map(r=>{let v=value(g,r),pct=v!==null&&sum>0?v/sum*100:null;return '<div class="candidate"><div class="candrow"><div><span class="name">'+r.number+'　'+esc(r.name)+officialTag(s,g,r)+'</span><div class="muted small">'+esc(party(r.party))+'</div></div><div style="text-align:right"><span class="num">'+fmt(v)+'</span><div class="muted small">'+(pct===null?'—':pct.toFixed(2)+'%')+'</div></div></div><div class="track"><div class="fill" style="background:'+color(r.party)+';width:'+(pct??0)+'%"></div></div></div>'}).join('')+'</article>'}).join('')||'<div class="empty">没有符合条件的选区</div>';
+ $('races').innerHTML=overview?directoryCards(s,matched):local?(gs.map(g=>localRace(g,s)).join('')||'<div class="empty">'+(all.length?'没有符合条件的选区':'该县市没有此类别选举，可返回县市总览。')+'</div>'):gs.map(g=>{let a=candidates(g),d=s.data?.[g],sum=d?Object.values(d.rows).reduce((n,v)=>n+v,0):0;return '<article class="race"><div class="rhead"><h3>'+esc(a[0].district)+'</h3><div class="race-actions">'+watchButton(g)+(category==='mayor'&&['cec','kaivote'].includes(source)&&!city?'<button data-mayor-breakdown="'+esc(a[0].cityDisplay)+'">乡镇得票 →</button>':'')+'<button data-district="'+esc(g)+'">对照</button></div></div><p class="small">'+statusPill(d)+(d?esc(progressText(d)+' · '+d.as_of.slice(11,19)+' · 按得票排序'):'等待票数 · 按号次排序')+(a[0].seats?' · '+a[0].seats+'席':'')+'</p>'+a.map(r=>{let v=value(g,r),pct=v!==null&&sum>0?v/sum*100:null;return '<div class="candidate"><div class="candrow"><div><span class="name">'+r.number+'　'+esc(r.name)+officialTag(s,g,r)+'</span><div class="muted small">'+esc(party(r.party))+'</div></div><div style="text-align:right"><span class="num">'+fmt(v)+'</span><div class="muted small">'+(pct===null?'—':pct.toFixed(2)+'%')+'</div></div></div><div class="track"><div class="fill" style="background:'+color(r.party)+';width:'+(pct??0)+'%"></div></div></div>'}).join('')+'</article>'}).join('')||'<div class="empty">没有符合条件的选区</div>';
  if(councilLocal())syncCouncilHover();
  if(mayorTownDetailActive())drawMayorTownDetail();
  drawSourceMatrix();
@@ -579,7 +579,7 @@ function render(){
 }
 const HIDDEN_PENDING_MEDIA=new Set(['ftv','tvbs','setn','cts','mirror']);
 function visibleSources(sources=state.sources||{}){return Object.entries(sources)}
-const SOURCE_SCOPE={cec:[1,1,1,1],kaivote:[1,1,1,1],udn:[1,0,1,0],ltn:[1,0,0,0],ftv:[2,0,0,0],knews:[1,0,2,0]};
+const SOURCE_SCOPE={cec:[1,1,1,1],kaivote:[1,1,1,1],udn:[1,0,1,0],ltn:[1,0,0,0],ftv:[2,0,0,0],knews:[1,0,2,0],gvm:[1,0,0,0]};
 function drawSourceMatrix(){
  const rows=visibleSources(),kinds=['mayor','mayor-town','council','town'];
  $('sourceMatrix').querySelector('tbody').innerHTML=rows.map(([k,x])=>{
