@@ -354,6 +354,16 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(bad)
    district['candidates'].pop()
    self.assertFalse(s.pts_council_parse(doc)[0])
+ def test_kaivote_dual_name_and_wrong_identity(self):
+  key='council:63000:08';g=s.GROUP[key]
+  candidates=[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]
+  row=next(c for c in candidates if 'Haisul' in c['name'])
+  row['name']='孔垂崢'
+  doc={'schema':2,'stage':'count','generatedAt':'2026-11-28T16:05:00+08:00','council':{'63000':{'08':{'sent':1,'total':2,'candidates':candidates}}}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertIn(key,s.kaivote_parse(doc)[0])
+   row['name']='孔垂'
+   self.assertNotIn(key,s.kaivote_parse(doc)[0])
  def test_udn_council_dual_name_alias_strict(self):
   g=[{'number':1,'name':'孔垂崢','nameOriginal':'孔垂崢 Haisul Islituan','id':'a'},{'number':2,'name':'林家豪','id':'b'}]
   rows=[{'number':1,'name':'孔垂崢','votes':100},{'number':2,'name':'林家豪','votes':50}]
