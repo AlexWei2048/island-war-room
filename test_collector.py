@@ -272,4 +272,28 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(s.newtalk_parse(doc)[0])
    doc['result']['meta']['eventStatus']='default'
    with self.assertRaises(ValueError):s.newtalk_parse(doc)
+ def test_udn_complete_town_sum_requires_every_area_and_candidate(self):
+  parent=s.MAYORS['mayor:63000']
+  expected=[(k,g) for k,g in s.MAYOR_TOWNS.items() if g[0]['parentDistrict']=='mayor:63000']
+  self.assertTrue(expected)
+  areas=[{'district':k.split(':')[-1],'desc':g[0]['townOriginal'],'candidates':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':10 if i==0 else 0} for r in g]} for i,(k,g) in enumerate(expected)]
+  doc={'city':'台北市','area_list':areas}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   key,p=s.udn_complete_town_sum(doc,'tpc','2026-11-28T16:05:00+08:00')
+   self.assertEqual(key,'mayor:63000')
+   self.assertEqual(p['rows'],{r['id']:10 for r in parent})
+   self.assertEqual(p['aggregation'],'complete_same_response_townships')
+   self.assertIsNone(p['sent'])
+   with self.assertRaises(ValueError):s.udn_complete_town_sum({**doc,'area_list':areas[:-1]},'tpc','2026-11-28T16:05:00+08:00')
+   areas[0]['candidates'].pop()
+   with self.assertRaises(ValueError):s.udn_complete_town_sum(doc,'tpc','2026-11-28T16:05:00+08:00')
+ def test_cna_integral_gviz_cells_only(self):
+  g=s.MAYORS['mayor:63000']
+  doc={'status':'ok','table':{'cols':[{'label':v} for v in ['號次','姓名','政黨','得票數']],'rows':[{'c':[{'v':float(r['number'])},{'v':r.get('nameOriginal',r['name'])},{'v':'黨'},{'v':100.0}]} for r in g]}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   def raw():return 'google.visualization.Query.setResponse('+json.dumps(doc,ensure_ascii=False)+');'
+   _,p=s.cna_parse(raw(),'63000','2026-11-28T16:05:00+08:00')
+   self.assertEqual(set(p['rows'].values()),{100})
+   doc['table']['rows'][0]['c'][3]['v']=100.5
+   with self.assertRaises(ValueError):s.cna_parse(raw(),'63000','2026-11-28T16:05:00+08:00')
 if __name__=='__main__':unittest.main()
