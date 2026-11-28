@@ -186,15 +186,34 @@ const partyEmblemKeys=Object.keys(LIVE_PARTY_EMBLEMS);
 const partyEmblemStyle=document.createElement('style');
 partyEmblemStyle.textContent=partyEmblemKeys.map((p,i)=>'.party-emblem-'+i+'{background-image:url("'+LIVE_PARTY_EMBLEMS[p]+'")}').join('\n');
 document.head.appendChild(partyEmblemStyle);
+// Shared emblem lookup: aliases identify the same party, not a political coalition.
+const emblemAliases={
+ '中國國民黨':'中国国民党','国民党':'中国国民党','國民黨':'中国国民党','KMT':'中国国民党',
+ '民主進步黨':'民主进步党','民进党':'民主进步党','民進黨':'民主进步党','DPP':'民主进步党',
+ '臺灣民眾黨':'台湾民众党','台灣民眾黨':'台湾民众党','民众党':'台湾民众党','民眾黨':'台湾民众党','TPP':'台湾民众党',
+ '無黨籍':'无党籍','無黨籍及未經政黨推薦':'无党籍','无党籍及未经政党推荐':'无党籍','无党籍（连署）':'无党籍','NONP':'无党籍',
+ '台灣綠黨':'台湾绿党','臺灣綠黨':'台湾绿党','绿党':'台湾绿党','綠黨':'台湾绿党','GPT':'台湾绿党',
+ '台湾团结联盟':'台联党','台灣團結聯盟':'台联党','臺灣團結聯盟':'台联党','台聯黨':'台联党','TSU':'台联党',
+ '基进党':'台湾基进','基進黨':'台湾基进','台灣基進':'台湾基进','TSP':'台湾基进',
+ '時代力量':'时代力量','NPP':'时代力量','TNPP':'时代力量','社會民主黨':'社会民主党','SDP':'社会民主党',
+ '勞動黨':'劳动党','LPT':'劳动党','親民黨':'亲民党','PFP':'亲民党','新黨':'新党','NP':'新党',
+ '無黨團結聯盟':'无党团结联盟','NPSU':'无党团结联盟','民國黨':'民国党','MKT':'民国党',
+ '司法改革黨':'司法改革党','司改党':'司法改革党','司改黨':'司法改革党','JRP':'司法改革党',
+ '小民參政歐巴桑聯盟':'小民参政欧巴桑联盟','TOPEP':'小民参政欧巴桑联盟','樹黨':'树党','TP':'树党',
+ '台澎国际法法理建国党':'台澎党','台澎國際法法理建國黨':'台澎党','SSFPP':'台澎党',
+ '台灣第一民族黨':'台湾第一民族党','臺灣第一民族黨':'台湾第一民族党','TFNP':'台湾第一民族党',
+ '中華民族致公黨':'中华民族致公党','正神名黨':'正神名党','ZSMP':'正神名党'
+};
+const emblemKey=p=>emblemAliases[partyKey(p)]||partyKey(p);
+const emblemFor=p=>LIVE_PARTY_EMBLEMS[emblemKey(p)]||'';
 function partyIcon(p){
- const key=partyKey(p),alias=({'绿党':'台湾绿党','无党籍及未经政党推荐':'无党籍'})[key]||key;
- const i=partyEmblemKeys.indexOf(alias);
+ const i=partyEmblemKeys.indexOf(emblemKey(p));
  return i>=0?'<span class="party-emblem party-emblem-'+i+'" aria-hidden="true"></span>':'<span class="party-dot party-emblem-fallback" style="background:'+color(p)+'" aria-hidden="true"></span>';
 }
 function partyLabel(p){return partyIcon(p)+esc(party(p))}
 let seatResults={};
 function updateSeatResults(s){seatResults=category==='council'?allocateSeats(groupKeys('council',city).map(g=>({id:g,seats:groups[g][0].seats,quota:groups[g][0].quota,group:groups[g][0].quotaGroup,rows:groups[g].map(x=>({...x,votes:value(g,x,s)}))}))):{}}
-function seatSlots(g){const a=groups[g]||[],res=seatResults[g],ids=res?.rows||[],reserved=new Set(res?.reserved||[]);return Array.from({length:a[0]?.seats||0},(_,i)=>{const x=a.find(y=>y.id===ids[i]);return x?{name:x.name,party:x.party,logo:LIVE_PARTY_EMBLEMS[x.party]||'',reserved:reserved.has(x.id)}:null})}
+function seatSlots(g){const a=groups[g]||[],res=seatResults[g],ids=res?.rows||[],reserved=new Set(res?.reserved||[]);return Array.from({length:a[0]?.seats||0},(_,i)=>{const x=a.find(y=>y.id===ids[i]);return x?{name:x.name,party:x.party,logo:emblemFor(x.party),reserved:reserved.has(x.id)}:null})}
 let mapMode='party',mapParty='',mapScaleMax=1,marginLegendParties=[],activeMapId='countySvg',mapDrag=null,ignoreMapClickUntil=0;
 const MAP_IDS=['countySvg','overviewSvg','localSvg','regionalSvg','plainsSvg','mountainSvg'],mapViews=new Map();
 const clamp=(x,min,max)=>Math.max(min,Math.min(max,x));
@@ -920,15 +939,27 @@ function seatPositions(n){
  const out=[];for(let j=0;j<rings;j++)for(let i=0;i<counts[j];i++){const angle=Math.PI*(i+.5)/counts[j];out.push({x:160-radii[j]*Math.cos(angle),y:155-radii[j]*Math.sin(angle),angle,ring:j,r:Math.max(.9,Math.min(5.8,Math.PI*radii[j]/Math.max(1,counts[j])*.38,rings===1?5.8:(r1-r0)/(rings-1)*.38))})}
  return out.sort((a,b)=>a.angle-b.angle||a.ring-b.ring)
 }
+// Visual order only (left to right), independent of seat-count legend order.
+// Unknown/cross-camp parties stay near the middle; this is not a coalition forecast.
+const seatAlignment={
+ '民主进步党':-100,'台联党':-85,'台湾基进':-80,'自由台湾党':-75,'台湾建国党':-70,'台湾绿党':-55,'社会民主党':-50,'时代力量':-45,'树党':-40,'台湾维新':-35,
+ '无党籍':0,'台湾第一民族党':-2,'小民参政欧巴桑联盟':-3,'无党团结联盟':3,
+ '台湾民众党':35,'民国党':55,'亲民党':75,'新党':90,'中国国民党':100,
+ '中华统一促进党':65,'中华民族致公党':60,'劳动党':15
+};
+const seatRank=p=>p?(seatAlignment[emblemKey(p)]??-1):1;
+function seatOrder(counts){return [...counts].sort((a,b)=>seatRank(a[0])-seatRank(b[0])||String(a[0]).localeCompare(String(b[0]),'zh-CN'))}
+function seatArcItems(counts,seats){
+ const entries=counts.filter(([p,n])=>p&&Number.isInteger(n)&&n>0),allocated=entries.reduce((sum,[,n])=>sum+n,0);
+ return seatOrder([...entries,['',Math.max(0,seats-allocated)]]).flatMap(([p,n])=>Array(n).fill(p));
+}
 function drawSeatChart(){
- const a=seatChartState;if(!a)return;const {seats,scope}=a,official=seatChartBasis==='official',sorted=official?a.officialSorted:a.sorted,allocated=official?a.officialAllocated:a.allocated,basis=official?'计票完成当选':'暂列席次',bar=seatChartType==='bar'||seatChartType==='auto'&&scope==='全部地区',items=[];
- for(const [p,d] of sorted)for(let i=0;i<d.leading;i++)items.push(p);
- while(items.length<seats)items.push('');
+ const a=seatChartState;if(!a)return;const {seats,scope}=a,official=seatChartBasis==='official',sorted=[...(official?a.officialSorted:a.sorted)].sort((a,b)=>b[1].leading-a[1].leading||String(a[0]).localeCompare(String(b[0]),'zh-CN')),allocated=official?a.officialAllocated:a.allocated,basis=official?'计票完成当选':'暂列席次',bar=seatChartType==='bar'||seatChartType==='auto'&&scope==='全部地区',items=bar?[]:seatArcItems(sorted.map(([p,d])=>[p,d.leading]),seats);
  const positions=bar?[]:seatPositions(seats),segments=[...sorted.filter(([,d])=>d.leading>0),['',{leading:Math.max(0,seats-allocated)}]].filter(([,d])=>d.leading>0);
  const chart=bar?'<div class="seat-bar" role="img" aria-label="'+esc(scope+' '+basis)+'">'+segments.map(([p,d])=>'<div class="seat-bar-segment'+(p&&seatPartyHidden.has(p)?' faded':'')+'" style="flex:0 0 '+100*d.leading/seats+'%;background:'+(p?color(p):'#718093')+'" title="'+esc((p?party(p):'待确定')+' '+d.leading+'席')+'">'+(d.leading/seats>=.055?d.leading:'')+'</div>').join('')+'</div>':'<svg viewBox="10 5 300 154" role="img" aria-label="'+esc(scope+' '+basis)+'">'+positions.map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" opacity="'+(p&&seatPartyHidden.has(p) ? .12 : 1)+'" stroke="'+(p?'#aab5c3':'none')+'" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>';
  updateHTML('seatChart',seats?chart+'<div class="seat-chart-total"><strong>'+allocated+' / '+seats+'</strong><span>'+basis+' / 应选席次</span></div>':'<div class="empty">无此类席次</div>');
  updateHTML('seatChartLegend',sorted.filter(([p,d])=>d.leading>0).map(([p,d])=>'<button data-seat-party="'+esc(p)+'" aria-pressed="'+!seatPartyHidden.has(p)+'">'+partyLabel(p)+' '+d.leading+'</button>').join('')+'<span class="small muted">待确定 '+Math.max(0,seats-allocated)+'</span>');
- $('seatChartNote').textContent=(scope==='全部地区'?'全部地区合计（并非单一议会，不计算过半门槛）':'本县市过半门槛：'+(seats?Math.floor(seats/2)+1:0)+'席')+' · '+(official?'依据中选会完整计票结果计算，仅使用中选会数据；并非正式公告。':'暂列席次不代表正式当选。')+' 点击政党图例突出或淡化席次。';
+ $('seatChartNote').textContent=(scope==='全部地区'?'全部地区合计（并非单一议会，不计算过半门槛）':'本县市过半门槛：'+(seats?Math.floor(seats/2)+1:0)+'席')+' · '+(official?'依据中选会完整计票结果计算，仅使用中选会数据；并非正式公告。':'暂列席次不代表正式当选。')+' 点击政党图例突出或淡化席次。'+(bar?'':' 半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序。');
 }
 $('seatChartLegend').onclick=e=>{const b=e.target.closest('[data-seat-party]');if(!b)return;const p=b.dataset.seatParty;if(seatPartyHidden.has(p))seatPartyHidden.delete(p);else seatPartyHidden.add(p);drawSeatChart()};
 let watched=new Set();
@@ -998,8 +1029,7 @@ function partyStatistics(all,s){const cec=state.sources?.cec||{},out={};const ro
   return '<svg class="history-seat-map" viewBox="'+view+'" role="img" aria-label="'+esc((city||'全部县市')+' '+categoryLabel(cat)+'席次分布')+'">'+insets+paths+'</svg>';
  }
  function historySeatArc(counts,seats){
-  const items=[];for(const [p,n] of counts)for(let i=0;i<n;i++)items.push(p);
-  while(items.length<seats)items.push('');
+  const items=seatArcItems(counts,seats);
   return seats?'<svg class="history-seat-arc" viewBox="10 5 300 154" role="img" aria-label="半圆议员席次图">'+seatPositions(seats).map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" stroke="#aab5c3" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>':'<div class="history-seat-empty">无此类席次</div>';
  }
  function historySeatComparison(series,ps,full,s,all){
@@ -1015,7 +1045,7 @@ function partyStatistics(all,s){const cec=state.sources?.cec||{},out={};const ro
   }).join('');
   const targets=city?[city]:order,missing=targets.filter(c=>!overviewGeometry.has(c)),failed=missing.filter(c=>historySeatGeoFailed.has(c));
   const status=category==='town'&&missing.length?'<div class="history-seat-status">乡镇地图已载入 '+(targets.length-missing.length)+' / '+targets.length+' 个县市'+(failed.length?' · '+failed.length+' 个加载失败 <button id="historySeatRetry">重试地图</button>':'')+'</div>':'';
-  return '<section class="history-seat-comparison"><h3>四届席次对比 · '+(city||'全部县市')+'</h3>'+status+'<div class="history-seat-grid">'+cards+'</div><p class="small muted">'+(category==='council'?'每个圆点代表一个席次；全部地区合计并非单一议会。':'地图按当届当选人或当前领先候选人党籍填色；浅灰为无此类选举，深灰为待确定。')+(category==='mayor'&&city?' 全图保留22县市，数字仅统计所选县市。':'')+' 2014、2018、2022地图复用已核对的现有行政区边界。'+(full?' 2026依据中选会完整计票结果，非正式公告。':' 2026暂列席次并非正式当选。')+'</p></section>';
+  return '<section class="history-seat-comparison"><h3>四届席次对比 · '+(city||'全部县市')+'</h3>'+status+'<div class="history-seat-grid">'+cards+'</div><p class="small muted">'+(category==='council'?'每个圆点代表一个席次；半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序；全部地区合计并非单一议会。':'地图按当届当选人或当前领先候选人党籍填色；浅灰为无此类选举，深灰为待确定。')+(category==='mayor'&&city?' 全图保留22县市，数字仅统计所选县市。':'')+' 2014、2018、2022地图复用已核对的现有行政区边界。'+(full?' 2026依据中选会完整计票结果，非正式公告。':' 2026暂列席次并非正式当选。')+'</p></section>';
  }
  $('partyAnalysis').addEventListener('toggle',()=>{if($('partyAnalysis').open&&$('partyHistory').checked)drawPartyStats(groupKeys(category,city),current())});
  $('partyHistoryGraphs').addEventListener('click',e=>{if(e.target.closest('#historySeatRetry')){historySeatGeoFailed.clear();requestHistorySeatGeometry();return}const n=e.target.closest('[data-history-seat-county]');if(n)chooseCounty(city===n.dataset.historySeatCounty?'':n.dataset.historySeatCounty)});
