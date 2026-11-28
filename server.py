@@ -283,6 +283,34 @@ def cec_stat_electorate(body,group,tally):
  if len(pairs)!=1:raise ValueError('statistics totals do not reconcile')
  return next(iter(pairs))[0]
 
+def audit_complete_equal_results(latest,known):
+ # Public aggregate CEC results only; verify the conservative proof used by the UI.
+ try:
+  html=(Path(__file__).parent/'index.html').read_text(encoding='utf-8')
+  exact=json.loads(re.search(r'const verifiedElectorate2026=(\{[^\n]+\});',html).group(1))
+  parts=json.loads(re.search(r'const countyElectoratePartitions2026=(\{[^\n]+\});',html).group(1))
+  exact.update({g:n for g,(n,v) in known.items() if g in latest and sum(latest[g]['rows'].values())==v})
+  bounds={}
+  def complete(g):
+   p=latest.get(g,{})
+   return p.get('total',0)>0 and p.get('total')==p.get('sent') and not p.get('partial') and all(type(p.get('rows',{}).get(r['id'])) is int for r in GROUP[g])
+  for prefix,(total,count) in parts.items():
+   ids=[g for g in GROUP if g.startswith(prefix+':')]
+   if len(ids)!=count or not all(complete(g) for g in ids):continue
+   low={g:max(sum(latest[g]['rows'].values()),exact.get(g,0)) for g in ids}
+   if sum(low.values())<=total:bounds.update({g:total-sum(low.values())+low[g] for g in ids})
+  rows=[]
+  for g,group in GROUP.items():
+   first=group[0];cat=first['category'];seats=int(first.get('seats') or 1)
+   if cat not in ('town','council') or len(group)>seats or g in exact or not complete(g):continue
+   p=latest[g];upper=bounds.get(g);quota=int(first.get('quota') or 0)
+   votes=[p['rows'][r['id']] for r in group]
+   floor=min(votes)*(10*seats if cat=='council' else 5)
+   proven=bool(upper and floor>=upper and (cat!='council' or (not(first.get('quotaGroup') and quota) and sum(r.get('gender')=='男' for r in group)<=seats-quota)))
+   rows.append({'g':g,'votes':votes,'upper':upper,'floor':floor,'proven':proven,'marks':p.get('marks',{})})
+  print('CEC EQUAL PROOF AUDIT',json.dumps(rows,ensure_ascii=False,separators=(',',':')),flush=True)
+ except Exception as e:print('CEC EQUAL PROOF AUDIT ERROR',str(e),flush=True)
+
 def poll_official_electorates():
  while now()<END:
   if now()<START:time.sleep(30);continue
@@ -290,6 +318,7 @@ def poll_official_electorates():
    entries=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY district) a ON s.rowid=a.id").fetchall()
    known={g:(n,v) for g,n,v in db.execute('SELECT district,electorate,valid_votes FROM official_electorates')}
   latest={g:json.loads(p) for g,p in entries}
+  audit_complete_equal_results(latest,known)
   by_map={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
   missing=[];checked=0;found=0
   for district,group in GROUP.items():
