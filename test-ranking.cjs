@@ -20,7 +20,7 @@ cec.data.a.marks={'2':'◎'};assert.deepEqual(list(['a'],'A','lost'),[]);
 cec.data.a.marks={'2':'◎','3':'●'};delete cec.data.a.rows['1'];assert.deepEqual(list(['a'],'A','lost'),[]);
 console.log('7 party candidate list cases passed');
 
-const completedRules=html.slice(html.indexOf('const completeCount='),html.indexOf('let completedMarks='));
+const completedRules=html.slice(html.indexOf('const verifiedElectorate2026='),html.indexOf('let completedMarks='));
 const {confirmedOfficialMark,completedCountMarks}=new Function(completedRules+';return {confirmedOfficialMark,completedCountMarks}')();
 const officialRows=[{id:'a'},{id:'b'}],winner=officialRows[0],complete={sent:4,total:4,marks_available:true,rows:{a:100,b:20},marks:{a:'◎'}};
 for(const [name,d,expected] of [['完成并确认',complete,'◎'],['妇保当选',{...complete,marks:{a:'●'}},'●'],['尚未完成',{...complete,sent:3},''],['无官方标记列',{...complete,marks_available:false},''],['缺候选人票数',{...complete,rows:{a:100}},''],['部分数据',{...complete,partial:true},''],['零投开票所',{...complete,total:0,sent:0},''],['媒体宣布',{...complete,marks:{},media_calls:{a:'◎'}},''],['完成但未标记',{...complete,marks:{}},'']])assert.equal(confirmedOfficialMark(d,officialRows,winner),expected,name);
@@ -43,3 +43,12 @@ payload.data.c.sent=3;assert.equal(completedCountMarks(gm,payload,allocate).c,un
 payload.data.c=snap({c1:100,c2:90,c3:50});payload.data.c.marks_available=true;payload.data.c.marks={c2:'◎'};assert.deepEqual(completedCountMarks(gm,payload,allocate).c,{c2:'◎'});
 payload.data.solo.marks_available=true;payload.data.solo.marks={s:'◎'};assert.deepEqual(completedCountMarks(gm,payload,allocate).solo,{s:'◎'});
 console.log('8 completed count inference cases passed');
+
+const yilanGroups={'council:10002:08':[12033,6775,5025,3920].map((v,i)=>({id:'d'+i,category:'council',seats:4,quota:1,gender:i<2?'男':'女',number:i+1})),'council:10002:11':[{id:'p',category:'council',seats:1,quota:0,gender:'女',number:1}]};
+const yilanData={data:{'council:10002:08':{...snap({d0:12033,d1:6775,d2:5025,d3:3920}),sent:47,total:47},'council:10002:11':{...snap({p:1239}),sent:436,total:436}}};
+assert.deepEqual(completedCountMarks(yilanGroups,yilanData,allocate),{'council:10002:08':{d0:'◎',d1:'◎',d2:'◎',d3:'◎'},'council:10002:11':{p:'◎'}});
+assert.deepEqual(completedCountMarks(yilanGroups,yilanData,allocate,{}),{'council:10002:08':{},'council:10002:11':{}});
+yilanData.data['council:10002:11'].rows.p=250;assert.deepEqual(completedCountMarks(yilanGroups,yilanData,allocate)['council:10002:11'],{p:'<'});
+yilanData.data['council:10002:11'].rows.p=251;assert.deepEqual(completedCountMarks(yilanGroups,yilanData,allocate)['council:10002:11'],{p:'◎'});
+yilanData.data['council:10002:08'].sent=46;assert.equal(completedCountMarks(yilanGroups,yilanData,allocate)['council:10002:08'],undefined);
+console.log('5 equal-contest threshold cases passed');

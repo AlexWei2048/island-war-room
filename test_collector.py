@@ -45,6 +45,10 @@ class CollectorTests(unittest.TestCase):
    self.assertIn(token,rule)
   self.assertIn('completedMarks=completedCountMarks(groups,state.sources?.cec||{},allocateSeats)',html)
   self.assertIn('rows.length<=seats',html)
+  self.assertIn('"council:10002:08":44384',html)
+  self.assertIn('"council:10002:11":2504',html)
+  self.assertIn('d.rows[r.id]*seats*10>=n',html)
+  self.assertIn('待核最低得票门槛',html)
  def test_four_election_history_aggregates(self):
   html=(s.ROOT/'index.html').read_text()
   expected={2014:{'mayor':[84,12261784,22],'council':[1600,12178571,907],'town':[490,3408365,204]},2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
