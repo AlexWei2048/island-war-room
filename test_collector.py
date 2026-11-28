@@ -10,11 +10,16 @@ class CollectorTests(unittest.TestCase):
   content=(s.ROOT/'party-emblems.js').read_text()
   emblems=json.loads(content.split('const PARTY_EMBLEMS=',1)[1].strip().removesuffix(';'))
   self.assertEqual({r['party'] for r in s.ROSTER}-set(emblems),{'嘉意公益党'})
-  self.assertEqual(len(emblems),26)
+  self.assertEqual(len(emblems),56)
+  history=set()
+  for year in (2014,2018,2022):
+   historical=json.loads((s.ROOT/'index.html').read_text().split('const history'+str(year)+'=',1)[1].splitlines()[0].removesuffix(';'))
+   for category in historical.values(): history.update(category[''])
+  self.assertEqual(history-set(emblems),{"三等国民公义人权自救党","中华民主向日葵宪政改革联盟","中华民国国政监督联盟","中国民主进步党","人民民主阵线","全民生活政策党","共和党","华声党","台湾民族党","大道人民党","教科文预算保障e联盟","新华劳动党","新政世纪党","正党","爱心党","皇君人民政党","联合党"})
   for image in emblems.values():
    self.assertRegex(image,r'^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$')
   html=(s.ROOT/'index.html').read_text()
-  self.assertIn('src="/party-emblems.js?v=64e7d4799588"',html)
+  self.assertIn('src="/party-emblems.js?v=64e7d4799588-history-v2"',html)
   self.assertIn("typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS",html)
  def test_four_election_history_aggregates(self):
   html=(s.ROOT/'index.html').read_text()
