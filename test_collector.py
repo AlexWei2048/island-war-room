@@ -187,4 +187,12 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(s.pts_parse(doc)[0])
    doc['record_time']='2026-11-18T16:05:00+08:00'
    with self.assertRaises(ValueError):s.pts_parse(doc)
+ def test_kaivote_current_nested_stations_and_reject_old(self):
+  g=s.MAYORS['mayor:63000']
+  row={'title':'臺北市 直轄市長選舉 候選人得票數','updatedAt':'2026-11-28T16:05:00+08:00','stations':{'reported':1,'total':2},'candidates':[{'no':r['number'],'name':r.get('nameOriginal',r['name']),'votes':123} for r in g]}
+  doc={'schema':2,'stage':'prior','generatedAt':'2026-11-28T16:05:00+08:00','voteDate':'2026-11-28','mayors':{'63000':row}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.kaivote_parse(doc)[0]['mayor:63000']['sent'],1)
+   row['updatedAt']='2026-09-14T16:05:00+08:00'
+   self.assertFalse(s.kaivote_parse(doc)[0])
 if __name__=='__main__':unittest.main()

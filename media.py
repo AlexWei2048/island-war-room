@@ -57,6 +57,7 @@ def inspect_public(sid):
    try:
     j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__);item['sample']=json_shape(j)
    except ValueError:
+    if sid=='ebc' and 'vote2026.json' in u:item['raw_sample']=b[:4500];item['raw_tail']=b[-500:]
     parser=Assets();parser.feed(b)
     if sid=='ltn' and parser.script_data:item['script_data']=parser.script_data[:12]
     for v in parser.urls:
@@ -79,7 +80,8 @@ def inspect_public(sid):
     links.update(hints(sid,LANDING[sid],b))
     candidates=[line.strip()[:450] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
     item['request_expressions']=candidates[:15]
-    if sid=='ebc':item['vote_script']=b[:10000]
+    if sid=='ltn' and 'realtime-tv.js' in u:item['tv_script']=b[:8500]
+    if sid=='ltn' and 'realtime-mayor.js' in u:item['mayor_script']=b[:7000]
     for raw in re.findall(r'''["']([^"'<> \t\r\n]{1,200}\.json(?:\?[^"'<> \t\r\n]{0,100})?)["']''',b):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)

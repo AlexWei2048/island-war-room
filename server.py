@@ -388,9 +388,10 @@ def kaivote_parse(doc):
  # Real schema-2 envelope verified by production probe. Nested records are
  # accepted only when their geography, current timestamp and entire roster match.
  if not isinstance(doc,dict) or doc.get('schema')!=2:raise ValueError('未知开票网 schema')
- if doc.get('stage')=='prior':return {},{}
- if doc.get('stage') not in ('count','counting','live','final','complete','completed','finished'):raise ValueError('非本届即时计票阶段')
+ if doc.get('stage')=='prior' and not doc.get('generatedAt'):return {},{}
+ if doc.get('stage') not in ('prior','count','counting','live','final','complete','completed','finished'):raise ValueError('非本届即时计票阶段')
  if doc.get('year') is not None and str(doc['year'])!='2026':raise ValueError('非2026年结果')
+ if doc.get('voteDate') and str(doc['voteDate'])[:10]!='2026-11-28':raise ValueError('非本次投票日')
  generated=stamp(doc.get('generatedAt'))
  def get(obj,*keys):
   return next((obj[k] for k in keys if k in obj and obj[k] is not None),None)
@@ -426,10 +427,13 @@ def kaivote_parse(doc):
   expected={r['number']:r for r in g};votes={}
   for c in cands:
    no=number(get(c,'number','no','candNo','candidateNo','cand_no','號次','_key'));r=expected.get(no)
-   if not r or r['id'] in votes or norm(get(c,'name','candidateName','cand_name','姓名'))!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人名单不符')
+   name=get(c,'name','candidateName','cand_name','姓名')
+   if not r or r['id'] in votes or (name is not None and norm(name)!=norm(r.get('nameOriginal',r['name']))) or (name is None and g[0]['category']!='mayor-town'):raise ValueError('候选人名单不符')
    votes[r['id']]=number(get(c,'votes','vote','voteCount','count','tks','得票數'))
   if set(votes)!={r['id'] for r in g}:raise ValueError('候选人名单不完整')
   sent=get(obj,'sent','received','reported','boxesSent','stationsReported','tbox_rcv');total=get(obj,'total','expected','boxesTotal','stationsTotal','tbox_tot')
+  if isinstance(obj.get('stations'),dict):
+   sent=obj['stations'].get('reported');total=obj['stations'].get('total')
   if sent is None and total is None:
    if not any(votes.values()):raise ValueError('尚无有效票数')
   elif sent is None or total is None:raise ValueError('回报进度字段不完整')
@@ -438,6 +442,7 @@ def kaivote_parse(doc):
    if not 0<sent<=total:raise ValueError('尚无有效回报')
   ts=get(obj,'updatedAt','asOf','as_of','updated','record_time','timestamp')
   ts=stamp(ts) if ts is not None else generated
+  if doc.get('stage')=='prior' and (ts is None or sent is None or not any(votes.values())):raise ValueError('选前状态未有实际回报')
   return {'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished'}
  out={};bad={};seen=set()
  for field,cat in [('mayors','mayor'),('mayorTowns','mayor-town'),('council','council'),('townMayors','town')]:
@@ -448,13 +453,19 @@ def kaivote_parse(doc):
    elif isinstance(obj,dict):
     ctx=path+tuple(str(obj[k]) for k in ('county','countyCode','city','cityCode','countyName','cityName','district','districtId','districtCode','districtNo','districtName','town','townCode','townName','township','townshipCode','area','areaCode','code','id','name') if isinstance(obj.get(k),(str,int)))
     cs=candidate_rows(obj)
+    if cat=='mayor-town' and isinstance(obj.get('candidates'),list) and obj['candidates'] and all(isinstance(c,dict) and 'no' in c and 'votes' in c for c in obj['candidates']):
+     cs=obj['candidates']
     if cs:
      matches=[(k,g) for k,g in expected if match(cat,k,g,ctx)]
      if len(matches)!=1:bad[field]=bad.get(field,0)+1;return
      k,g=matches[0]
      if k in seen:out.pop(k,None);bad[field]=bad.get(field,0)+1;return
      seen.add(k)
-     try:out[k]=validate(obj,cs,g)
+     try:
+      if cat=='mayor-town':
+       title=token(obj.get('title',''));geo=g[0];town=token(geo.get('townOriginal',''));city=token(geo.get('cecCityOriginal',''))
+       if not town or town not in title or (city and city not in title) or '候選人得票數' not in title:raise ValueError('乡镇标题不匹配')
+      out[k]=validate(obj,cs,g)
      except (ValueError,TypeError,KeyError):bad[field]=bad.get(field,0)+1
      return
     for k,v in obj.items():
@@ -483,7 +494,7 @@ def poll_kaivote():
      raise
     valid=sum(save('kaivote',k,v)!='stale' for k,v in rows.items())
     diag={'checked_at':now().isoformat(),'state':'validated' if valid else 'no_valid_rows','bytes':len(raw),'keys':list(doc),'stage':doc.get('stage'),'valid':valid,'rejected':bad}
-    if not valid:diag['sample']={k:shape(doc.get(k),0) for k in ('mayors','mayorTowns','council','townMayors')}
+    if not valid:diag['sample']={k:shape(next(iter(doc.get(k,{}).values()),{}) if isinstance(doc.get(k),dict) else doc.get(k),0) for k in ('mayors','mayorTowns','council','townMayors')}
     MEDIA_DIAG['kaivote']=diag
     print('KAIVOTE',json.dumps(diag,ensure_ascii=False)[:12000],flush=True)
     STATE['kaivote']={'state':'ok' if valid else 'waiting','message':f'本轮 {valid} 个地区通过校验' if valid else '公开API可访问，等待有效票数','checked_at':diag['checked_at'],'provenance':'cec_republished'}
@@ -524,7 +535,9 @@ def pts_parse(doc):
     votes[r['id']]=number(cand['tks'])
    if set(votes)!={r['id'] for r in group}:raise ValueError('候选人名单不完整')
    out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished'}
-  except (ValueError,TypeError,KeyError):bad+=1
+  except (ValueError,TypeError,KeyError) as e:
+   bad+=1
+   if bad==1:print('PTS rejected sample',str(e),json.dumps(media.json_shape(c),ensure_ascii=False)[:1800],flush=True)
  return out,bad
 def poll_pts():
  while now()<END:
