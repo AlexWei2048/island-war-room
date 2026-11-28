@@ -14,7 +14,6 @@ for r in ROSTER: GROUP.setdefault(r['districtId'],[]).append(r)
 MAYORS={k:v for k,v in GROUP.items() if v[0]['category']=='mayor'}
 SOURCES={
 'cec':{'name':'中选会','url':'https://vote.cec.gov.tw/zh-TW/','kind':'官方计票','interval':60},
-'pts':{'name':'公视（中选会资料）','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'官方数据转引','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
 'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
@@ -94,25 +93,6 @@ def cec_parse(body,group):
    break
  if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
  return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
-def pts_parse(body):
- d=json.loads(body);dt=stamp(d.get('record_time'));out={}
- for county in d.get('counties',[]):
-  key='mayor:'+str(county.get('county',''));group=MAYORS.get(key)
-  if not group:continue
-  try:
-   sent,total=number(county['tbox_rcv']),number(county['tbox_tot'])
-   if not 0<sent<=total:continue
-   expected={r['number']:r for r in group};found={}
-   for c in county['candidates']:
-    n=number(c['cand_no'])
-    if n not in expected or n in found:raise ValueError('号次不符')
-    if c.get('cand_name') and norm(c['cand_name'])!=norm(expected[n]['name']):raise ValueError('姓名不符')
-    found[n]=number(c['tks'])
-   if set(found)!=set(expected):continue
-   out[key]={'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
-  except (KeyError,ValueError,TypeError):continue
- if not out:raise ValueError('没有通过校验的正式票数')
- return out
 def fetch(url):
  req=urllib.request.Request(url,headers={'User-Agent':'IslandWarRoom/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
  with urllib.request.urlopen(req,timeout=10) as r:
@@ -142,11 +122,7 @@ def poll(source):
   if now()>datetime.datetime(2026,11,29,12,tzinfo=TZ):
    STATE[source]={'state':'finished','message':'采集时段结束，保留历史数据'};return
   try:
-   if source=='cec':count=collect_cec()
-   else:
-    items=pts_parse(fetch(SOURCES[source]['url']))
-    for key,p in items.items():save(source,key,p)
-    count=len(items)
+   count=collect_cec()
    STATE[source]={'state':'ok' if count else 'waiting','message':f'{count} 个县市通过校验' if count else '未取得通过校验的正式票数','checked_at':now().isoformat()}
   except urllib.error.HTTPError as e:STATE[source]={'state':'error','message':f'上游 HTTP {e.code}；保留最后有效数据','checked_at':now().isoformat()}
   except Exception as e:STATE[source]={'state':'waiting','message':str(e)[:150]+'；保留最后有效数据','checked_at':now().isoformat()}
@@ -155,7 +131,8 @@ def latest():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
  result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
- for s,d,p in items:result[s]['data'][d]=json.loads(p)
+ for s,d,p in items:
+  if s in result:result[s]['data'][d]=json.loads(p)
  return {'server_time':now().isoformat(),'sources':result}
 class Handler(BaseHTTPRequestHandler):
  def reply(self,obj,typ='application/json; charset=utf-8',status=200):
@@ -174,5 +151,5 @@ class Handler(BaseHTTPRequestHandler):
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
 if __name__=='__main__':
- for s in ('cec','pts'):threading.Thread(target=poll,args=(s,),daemon=True).start()
+ threading.Thread(target=poll,args=('cec',),daemon=True).start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

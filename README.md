@@ -1,10 +1,13 @@
 # 岛屿战情室 / Island War Room
 
-独立的2026九合一开票数据中心。运行 `python server.py`（可用环境变量 DB_PATH、PORT）。Railway 通过 Dockerfile 部署，持久卷挂载 `/data`。浏览器每10秒刷新。后台县市长采集器于2026-11-28 16:00 UTC+8 后轮询中选会公开计票网页及公视公开的官方数据转引接口（60秒，异常退避90秒）。严格校验来源时间、投开票所进度、号次及完整候选人集合；拒绝测试数据与预测数字。其他媒体链接尚未接入，不展示假数据。议员、乡镇市区长暂只提供候选人名单。实际票数尚未验证，网站并非官方计票系统。
+独立的2026九合一开票数据中心。运行 `python server.py`（可用环境变量 DB_PATH、PORT）。Railway 通过 Dockerfile 部署，持久卷挂载 `/data`。浏览器每10秒刷新。后台县市长采集器于2026-11-28 16:00 UTC+8 后轮询中选会公开计票网页（60秒，异常退避90秒）。严格校验来源时间、投开票所进度、号次及完整候选人集合；拒绝测试数据与预测数字。其他媒体链接尚未接入，不展示假数据。议员、乡镇市区长暂只提供候选人名单。实际票数尚未验证，网站并非官方计票系统。
 
 ## 数据来源
 - 候选人名单及号次：AlexWei2048/taiwan-map-painter `sources/election-2026/final-roster-audit-20261124.json`；党籍对照 `secondary-roster-crosscheck-20261124.json`；只读复制到独立仓库（2049人）。
 - 县市代码、议员选区及公开接口定位：hopehhchen/twn-watch-party-2026 `data/live/towns-2022.json`, `council-2026.json`, `outlets.json`, `night-config.json`。使用其公开事实性字段及路径，不依赖原站运行。
-- 实际票数来自中选会及公视公开接口；公视转引中选会，不是独立计票。
+- 实际票数来自中选会公开计票网页；各独立媒体待验证数字接口后接入。
 
 不转播视频，不自动判定当选。最终以正式公告为准。
+
+## 地图
+22县市边界原样复制自岛屿调色盘 `assets/map-base.json`（blob ef58d7c46ffd0137a000c35f1053119c5f69efaf）；地图来源为内政部国土测绘中心开放行政区边界，经 [taiwan-atlas](https://github.com/dkaoster/taiwan-atlas) 转换、简化和投影。保留 MIT 许可文本 `LICENSE-taiwan-atlas.txt` 和岛屿调色盘许可 `LICENSE-island-palette.txt`。沿用其政党色值、外岛框和主图比例尺，县市标注为独立适配布局；地图不依赖原站网络请求。外岛位置经过移置，仅供选举展示。
