@@ -29,6 +29,25 @@ class CollectorTests(unittest.TestCase):
      self.assertEqual([sum(county.get(party,[0,0,0])[i] for key,county in scopes.items() if key) for i in range(3)],values)
   for id in ('partyHistoryCharts','partyHistoryGraphs','partyHistoryLimit','partyHistoryMetric'):
    self.assertEqual(html.count('id="'+id+'"'),1)
+ def test_three_election_seat_geography(self):
+  html=(s.ROOT/'index.html').read_text()
+  data=json.loads(html.split('const historySeatWinners=',1)[1].splitlines()[0].removesuffix(';'))
+  for year in ('2018','2022'):
+   for category,size in (('mayor',22),('town',204)):
+    winners=data[year][category]
+    self.assertEqual(len(winners),size)
+    self.assertEqual(set(winners),{r['districtId'] for r in s.ROSTER if r['category']==category})
+    totals={}
+    for key,(party,name) in winners.items():
+     self.assertTrue(party and name)
+     totals[party]=totals.get(party,0)+1
+     if category=='town':
+      code=key.split(':')[1]
+      geo=json.loads((s.ROOT/'maps'/f'{code}.json').read_text())
+      self.assertIn(key,{f['id'] for f in geo['town']})
+    hist=json.loads(html.split('const history'+year+'=',1)[1].splitlines()[0].removesuffix(';'))
+    self.assertEqual(totals,{p:a[2] for p,a in hist[category][''].items() if a[2]})
+  self.assertIn('historySeatComparison(series,ps,full,s,all)',html)
  def test_rotate(self):
   s.CURSORS.clear()
   a=list(range(22))
