@@ -20,7 +20,8 @@ cec.data.a.marks={'2':'◎'};assert.deepEqual(list(['a'],'A','lost'),[]);
 cec.data.a.marks={'2':'◎','3':'●'};delete cec.data.a.rows['1'];assert.deepEqual(list(['a'],'A','lost'),[]);
 console.log('7 party candidate list cases passed');
 
-const confirmedOfficialMark=new Function('return ('+html.match(/const confirmedOfficialMark=([^\n]+);/)[1]+')')();
+const completedRules=html.slice(html.indexOf('const completeCount='),html.indexOf('let completedMarks='));
+const {confirmedOfficialMark,completedCountMarks}=new Function(completedRules+';return {confirmedOfficialMark,completedCountMarks}')();
 const officialRows=[{id:'a'},{id:'b'}],winner=officialRows[0],complete={sent:4,total:4,marks_available:true,rows:{a:100,b:20},marks:{a:'◎'}};
 for(const [name,d,expected] of [['完成并确认',complete,'◎'],['妇保当选',{...complete,marks:{a:'●'}},'●'],['尚未完成',{...complete,sent:3},''],['无官方标记列',{...complete,marks_available:false},''],['缺候选人票数',{...complete,rows:{a:100}},''],['部分数据',{...complete,partial:true},''],['零投开票所',{...complete,total:0,sent:0},''],['媒体宣布',{...complete,marks:{},media_calls:{a:'◎'}},''],['完成但未标记',{...complete,marks:{}},'']])assert.equal(confirmedOfficialMark(d,officialRows,winner),expected,name);
 assert.equal(confirmedOfficialMark(complete,officialRows,officialRows[1]),'');
@@ -28,3 +29,17 @@ const tagSource=html.split('\n').find(l=>l.startsWith('const officialTag='));
 assert.ok(tagSource.includes('officialMark(state.sources?.cec||{},parent,r)'));
 assert.ok(!tagSource.includes('media_calls')&&!tagSource.includes('news_calls')&&!tagSource.includes('officialMark(s,'));
 console.log('10 official mark cases and source isolation passed');
+
+const allocSource=html.slice(html.indexOf('const allocateSeats='),html.indexOf('// Locally hosted'));
+const allocate=new Function(allocSource+';return allocateSeats')();
+const gm={m:[{id:'a',category:'mayor'},{id:'b',category:'mayor'}],solo:[{id:'s',category:'town'}],c:[{id:'c1',category:'council',seats:2,quota:1,gender:'男',number:1},{id:'c2',category:'council',seats:2,quota:1,gender:'男',number:2},{id:'c3',category:'council',seats:2,quota:1,gender:'女',number:3}]};
+const snap=(rows,sent=4)=>({sent,total:4,rows,marks_available:false,marks:{}});
+const payload={data:{m:snap({a:100,b:20}),solo:snap({s:100}),c:snap({c1:100,c2:90,c3:50})}};
+let calc=completedCountMarks(gm,payload,allocate);
+assert.deepEqual(calc.m,{a:'◎'});assert.deepEqual(calc.solo,{});assert.deepEqual(calc.c,{c1:'◎',c3:'●'});
+payload.data.m.sent=3;assert.equal(completedCountMarks(gm,payload,allocate).m,undefined);
+payload.data.m=snap({a:50,b:50});assert.deepEqual(completedCountMarks(gm,payload,allocate).m,{});
+payload.data.c.sent=3;assert.equal(completedCountMarks(gm,payload,allocate).c,undefined);
+payload.data.c=snap({c1:100,c2:90,c3:50});payload.data.c.marks_available=true;payload.data.c.marks={c2:'◎'};assert.deepEqual(completedCountMarks(gm,payload,allocate).c,{c2:'◎'});
+payload.data.solo.marks_available=true;payload.data.solo.marks={s:'◎'};assert.deepEqual(completedCountMarks(gm,payload,allocate).solo,{s:'◎'});
+console.log('8 completed count inference cases passed');
