@@ -623,7 +623,7 @@ function render(){
 const SOURCE_ORDER=['cec','cna','ebc','tvbs','setn','ftv','cti','udn','ltn','pts','cts','mirror','newtalk','rti','knews','gvm','voco','kaivote'];
 const PINNED_SOURCES=new Set(['cec','cna','ebc']);
 function sortSources(rows){const priority=k=>{const i=SOURCE_ORDER.indexOf(k);return i<0?SOURCE_ORDER.length:i};return rows.slice().sort((a,b)=>priority(a[0])-priority(b[0])||a[0].localeCompare(b[0]))}
-function visibleSources(sources=state.sources||{}){return sortSources(Object.entries(sources).filter(([k,x])=>PINNED_SOURCES.has(k)||Object.keys(x.data||{}).length>0||(x.mayor_town_coverage?.validated||0)>0))}
+function visibleSources(sources=state.sources||{}){return sortSources(Object.entries(sources).filter(([k,x])=>PINNED_SOURCES.has(k)||Object.keys(x.data||{}).length>0||Object.keys(x.partial_data||{}).length>0||(x.mayor_town_coverage?.validated||0)>0))}
 const SOURCE_SCOPE={cec:[1,1,1,1],cna:[1,0,0,0],newtalk:[1,0,0,0],kaivote:[1,1,1,1],pts:[1,-1,-1,-1],ebc:[1,-1,-1,-1],setn:[1,-1,-1,-1],tvbs:[1,-1,-1,-1],udn:[1,1,1,0],ltn:[1,-1,-1,-1],ftv:[2,0,0,0],knews:[1,0,2,0],gvm:[1,0,0,0],voco:[1,0,1,0],rti:[1,0,0,0]};
 // Coverage: 1 = documented support, -1 = confirmed absent, 0/2 = unresolved or partial.
 let sourceMatrixExpanded=false;
@@ -632,7 +632,7 @@ function sourceCoverage(x){
  return ['mayor','mayor-town','council','town'].map((kind,i)=>i===1?(x.mayor_town_coverage?.validated||0):Object.keys(x.data||{}).filter(g=>groups[g]?.[0]?.category===kind).length);
 }
 function sourceMatrixPartition(rows,selected){
- const main=rows.filter(([k,x])=>PINNED_SOURCES.has(k)||k===selected||sourceCoverage(x).some(Boolean));
+ const main=rows.filter(([k,x])=>PINNED_SOURCES.has(k)||k===selected||sourceCoverage(x).some(Boolean)||Object.keys(x.partial_data||{}).length>0);
  const ids=new Set(main.map(([k])=>k));return {main,other:rows.filter(([k])=>!ids.has(k))};
 }
 const SOURCE_PAGES={cec:'https://vote.cec.gov.tw/2026-local/zh-TW/',kaivote:'https://kaivote.com/',ebc:'https://2026vote.ebc.net.tw/vote',setn:'https://election.ltn.com.tw/2026/realtime',tvbs:'https://election.ltn.com.tw/2026/realtime',ltn:'https://election.ltn.com.tw/2026/realtime',pts:'https://news.pts.org.tw/projects/2026-election/election/',udn:'https://udn.com/vote2026/open',voco:'https://news.vocofm.com/2026-election/',rti:'https://election2026.rti.org.tw/results.html'};
@@ -652,7 +652,7 @@ function drawSourceMatrix(){
  const html=shown.map(([k,x],index)=>{
   const live=sourceCoverage(x),scope=SOURCE_SCOPE[k]||[0,0,0,0],kind=k==='cec'?'官方主源':['kaivote','pts','ltn','newtalk'].includes(k)?'官方计票数据':k==='voco'?'综合报票（各县市来源可能不同）':'媒体报票';
   const cells=scope.map((v,i)=>{const q=sourceCellStatus(v,live[i]);return '<td><span class="source-cell matrix-'+q.cls+'" title="'+esc(q.title)+'" aria-label="'+esc(q.title)+'"><span class="'+(q.cls==='unknown'?'':'symbol')+'">'+q.text+'</span>'+(q.count?'<span>'+q.count+'</span>':'')+'</span></td>'}).join('');
-  const status=sourceStatus(k,x),tone=live.some(Boolean)?(x.state==='ok'&&!sourceFreshness(x).late?'live':'error'):x.state==='degraded'||status.includes('受限')||status.includes('异常')?'error':k==='cec'||k==='kaivote'?'waiting':'';
+  const status=sourceStatus(k,x)+(Object.keys(x.partial_data||{}).length?' · 部分回报 '+Object.keys(x.partial_data).length+'县市':''),tone=live.some(Boolean)?(x.state==='ok'&&!sourceFreshness(x).late?'live':'error'):x.state==='degraded'||status.includes('受限')||status.includes('异常')?'error':k==='cec'||k==='kaivote'?'waiting':'';
   return '<tr data-source-row="'+esc(k)+'" class="'+(source===k?'selected ':'')+(sourceMatrixExpanded&&other.some(([id])=>id===k)?'source-other-start':'')+'"><td><button class="source-choice" data-source-choice="'+esc(k)+'" aria-pressed="'+String(source===k)+'"><span class="source-radio" aria-hidden="true"></span>'+esc(x.name)+'</button><span class="source-kind">'+esc(kind)+'</span>'+'</td>'+cells+'<td><span class="source-state '+tone+'">'+esc(status)+'</span>'+(x.sync?.last_validated_at?'<div class="small muted">有效校验 '+esc(x.sync.last_validated_at.slice(11,19))+'</div>':'')+'</td><td class="source-url">'+sourceLinks(k,x)+'</td></tr>';
  }).join('');
  const body=$('sourceMatrix').querySelector('tbody');if(body.innerHTML!==html){const focused=document.activeElement?.dataset?.sourceChoice;body.innerHTML=html;if(focused)[...body.querySelectorAll('[data-source-choice]')].find(b=>b.dataset.sourceChoice===focused)?.focus({preventScroll:true})}
@@ -668,6 +668,7 @@ function sourceStatus(k,x){
  if(['kaivote','pts'].includes(k))return x.message||'公开接口待验证';
  if(k==='cec')return x.preflight?.state==='reachable'&&!Object.keys(x.data||{}).length?'入口可访问，等待有效票数':x.message||'等待官方回报';
  if(Object.keys(x.data||{}).length||(x.mayor_town_coverage?.validated||0)>0){if(x.diagnostic?.errors?.['HTTP 429']&&!x.diagnostic?.valid)return '上游限流 · 保留有效票数';if(x.state!=='ok')return '保留最后有效票数 · 暂无新回报';if(sourceFreshness(x).late)return '已接通 · 超过4分钟未通过新校验';return '已接通实际票数'}
+ if(Object.keys(x.partial_data||{}).length)return '仅部分候选人票数';
  const d=x.diagnostic;if(!d)return '数字接口待定位';
  if(d.errors?.['HTTP 429'])return '上游限流，自动退避';
  if(d.state==='error')return '接口异常，尚无有效票数';
@@ -677,11 +678,13 @@ function sourceStatus(k,x){
  return '等待接口开放或验证'
 }
 function sourceOption(k,x){if(k==='cec')return x.name;if(k==='kaivote')return x.name+(Object.keys(x.data||{}).length?'（已接通）':'（待有效回报）');return x.name+(Object.keys(x.data||{}).length?(x.state==='ok'?'（已接通）':'（保留数据）'):'（'+(sourceStatus(k,x).includes('访问受限')?'访问受限':sourceStatus(k,x).includes('可访问')?'接口待验证':'未接通')+'）')}
+function comparisonSnapshot(s,g){const full=s.data?.[g],partial=s.partial_data?.[g];return full||partial||null}
+function comparisonVote(s,g,r){const d=comparisonSnapshot(s,g);const v=d?.rows?.[r.id];return Number.isInteger(v)?v:null}
 function compare(){
  if(!district){$('detail').textContent='媒体票数对照';$('compare').innerHTML='<tbody><tr><td>请选择县市及选区查看票数</td></tr></tbody>';$('export').disabled=true;return}
- $('export').disabled=false;const a=candidates(district),ss=visibleSources().filter(([k,s])=>PINNED_SOURCES.has(k)||s.state!=='unconfigured'||s.data?.[district]),cec=state.sources?.cec;
+ $('export').disabled=false;const a=candidates(district),ss=visibleSources().filter(([k,s])=>PINNED_SOURCES.has(k)||s.state!=='unconfigured'||s.data?.[district]||s.partial_data?.[district]),cec=state.sources?.cec;
  $('detail').textContent='媒体票数对照'+(a.length?' · '+a[0].district:'');
- $('compare').innerHTML='<thead><tr><th>候选人</th>'+ss.map(([k,s])=>{const d=s.data?.[district],stamp=d?.source_updated_at||d?.as_of;return '<th>'+esc(s.name)+'<div class="compare-meta">'+(stamp?esc(stamp.slice(11,19)):'待回报')+(d?' · '+progressText(d)+(d.aggregation==='complete_same_response_townships'?' · 完整乡镇汇总':'')+(d.time_basis==='observed'?' · 采集时间':''):'')+'</div></th>'}).join('')+'</tr></thead><tbody>'+a.map(r=>'<tr><td>'+esc(r.name)+'</td>'+ss.map(([k,s])=>{const n=value(district,r,s),ref=cec?value(district,r,cec):null,delta=k!=='cec'&&n!==null&&ref!==null?n-ref:null;return '<td>'+fmt(n)+(delta===null?'':'<span class="compare-delta">较中选会 '+(delta>0?'+':'')+fmt(delta)+'</span>')+'</td>'}).join('')+'</tr>').join('')+'</tbody>'
+ $('compare').innerHTML='<thead><tr><th>候选人</th>'+ss.map(([k,s])=>{const d=comparisonSnapshot(s,district),stamp=d?.source_updated_at||d?.as_of;return '<th>'+esc(s.name)+'<div class="compare-meta">'+(stamp?esc(stamp.slice(11,19)):'待回报')+(d?(d.partial?' · 部分回报 '+Object.keys(d.rows).length+'/'+d.expected+'人 · 不计入得票率及地图':' · '+progressText(d))+(d.aggregation==='complete_same_response_townships'?' · 完整乡镇汇总':'')+(d.time_basis==='observed'?' · 采集时间':''):'')+'</div></th>'}).join('')+'</tr></thead><tbody>'+a.map(r=>'<tr><td>'+esc(r.name)+'</td>'+ss.map(([k,s])=>{const n=comparisonVote(s,district,r),ref=cec?value(district,r,cec):null,partial=comparisonSnapshot(s,district)?.partial,delta=k!=='cec'&&!partial&&n!==null&&ref!==null?n-ref:null;return '<td>'+fmt(n)+(partial&&n!==null?'<span class="compare-delta">部分回报</span>':'')+(delta===null?'':'<span class="compare-delta">较中选会 '+(delta>0?'+':'')+fmt(delta)+'</span>')+'</td>'}).join('')+'</tr>').join('')+'</tbody>'
 }
 let trendView=[0,1],trendScope='',trendDrag=null,trendPlot=null;
 function fitTrendView(v){const w=Math.min(1,Math.max(.03,v[1]-v[0])),x=Math.max(0,Math.min(1-w,v[0]));return [x,x+w]}
