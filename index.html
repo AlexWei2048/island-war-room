@@ -103,6 +103,9 @@
 .history-seat-empty{min-height:110px;display:grid;place-items:center;color:var(--muted)}
 .history-seat-number{font-size:clamp(22px,3vw,38px);font-weight:800;line-height:1.2;margin:8px 0 3px;font-variant-numeric:tabular-nums}
 .history-seat-caption{color:var(--muted);font-size:var(--fs-caption)}
+.seat-majority-line{stroke:#e2edf8;stroke-width:1.15;stroke-dasharray:3.5 3;opacity:.85}
+.seat-majority-label{fill:#e2edf8;font-size:10px;font-weight:800;text-anchor:middle}
+.seat-chart-total .seat-majority-caption,.seat-majority-caption{font-size:var(--fs-body);font-weight:700;color:#e2edf8;margin-top:4px}
 .history-seat-parties{display:flex;flex-wrap:wrap;justify-content:center;gap:5px 12px;margin-top:10px;text-align:left}
 .history-seat-party{font-size:var(--fs-small);overflow-wrap:anywhere}
 .history-seat-party strong{font-variant-numeric:tabular-nums}
@@ -932,10 +935,13 @@ const ELECTED_STAMP="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 130
 const officialTag=(s,g,r)=>{const parent=g.startsWith('mayor-town:')?'mayor:'+g.split(':')[1]:g,mark=officialMark(state.sources?.cec||{},parent,r);if(['◎','●'].includes(mark))return '<span class="official-tag" title="'+esc(corroboratedCompletedResults2026[parent]?.id===r.id&&!confirmedOfficialMark(state.sources?.cec?.data?.[parent],groups[parent]||[],r)?corroboratedCompletedResults2026[parent].label+'；正式结果以公告为准':'根据中选会完整计票结果确定当选；正式结果以公告为准')+'" aria-label="计票完成当选">'+ELECTED_STAMP+'</span>';if(mark==='?'||mark==='？')return '<span class="seat-tag">同票待抽签</span>';return ''};
 let seatPartyHidden=new Set(),seatChartState=null,seatChartType='auto',seatChartBasis='official';
 $('seatChartType').onchange=e=>{seatChartType=e.target.value;drawSeatChart()};$('seatChartBasis').onchange=e=>{seatChartBasis=e.target.value;drawSeatChart()};
-function seatPositions(n){
+function seatPositions(n,withMajority=false){
  if(n<=0)return [];
  const rings=n<=8?1:Math.max(2,Math.min(14,Math.ceil(Math.sqrt(n)/2.05))),r0=48,r1=143,radii=Array.from({length:rings},(_,i)=>rings===1?95:r0+(r1-r0)*i/(rings-1)),sum=radii.reduce((a,b)=>a+b,0);
  let counts=radii.map(r=>Math.floor(n*r/sum)),left=n-counts.reduce((a,b)=>a+b,0);for(let i=rings-1;left>0;left--,i=(i+rings-1)%rings)counts[i]++;
+ // Pair odd ring counts to leave exactly one central seat for odd-sized councils, none for even.
+ // This makes the center guide divide equal seat counts on both sides.
+ if(withMajority){const odd=counts.map((n,i)=>n%2?i:-1).filter(i=>i>=0);while(odd.length>1){const a=odd.shift(),b=odd.pop();counts[a]++;counts[b]--}}
  const out=[];for(let j=0;j<rings;j++)for(let i=0;i<counts[j];i++){const angle=Math.PI*(i+.5)/counts[j];out.push({x:160-radii[j]*Math.cos(angle),y:155-radii[j]*Math.sin(angle),angle,ring:j,r:Math.max(.9,Math.min(5.8,Math.PI*radii[j]/Math.max(1,counts[j])*.38,rings===1?5.8:(r1-r0)/(rings-1)*.38))})}
  return out.sort((a,b)=>a.angle-b.angle||a.ring-b.ring)
 }
@@ -953,13 +959,20 @@ function seatArcItems(counts,seats){
  const entries=counts.filter(([p,n])=>p&&Number.isInteger(n)&&n>0),allocated=entries.reduce((sum,[,n])=>sum+n,0);
  return seatOrder([...entries,['',Math.max(0,seats-allocated)]]).flatMap(([p,n])=>Array(n).fill(p));
 }
+const majoritySeats=n=>Number.isInteger(n)&&n>0?Math.floor(n/2)+1:0;
+function seatMajorityGuide(seats,enabled){
+ const n=enabled?majoritySeats(seats):0;
+ if(!n)return '';
+ return '<g class="seat-majority-guide" pointer-events="none" aria-hidden="true"><line x1="160" y1="7" x2="160" y2="155" class="seat-majority-line"/><text x="160" y="0" class="seat-majority-label">过半 '+n+' 席</text></g>';
+}
+function seatArcViewBox(show){return show?'10 -13 300 172':'10 5 300 154'}
 function drawSeatChart(){
  const a=seatChartState;if(!a)return;const {seats,scope}=a,official=seatChartBasis==='official',sorted=[...(official?a.officialSorted:a.sorted)].sort((a,b)=>b[1].leading-a[1].leading||String(a[0]).localeCompare(String(b[0]),'zh-CN')),allocated=official?a.officialAllocated:a.allocated,basis=official?'计票完成当选':'暂列席次',bar=seatChartType==='bar'||seatChartType==='auto'&&scope==='全部地区',items=bar?[]:seatArcItems(sorted.map(([p,d])=>[p,d.leading]),seats);
- const positions=bar?[]:seatPositions(seats),segments=[...sorted.filter(([,d])=>d.leading>0),['',{leading:Math.max(0,seats-allocated)}]].filter(([,d])=>d.leading>0);
- const chart=bar?'<div class="seat-bar" role="img" aria-label="'+esc(scope+' '+basis)+'">'+segments.map(([p,d])=>'<div class="seat-bar-segment'+(p&&seatPartyHidden.has(p)?' faded':'')+'" style="flex:0 0 '+100*d.leading/seats+'%;background:'+(p?color(p):'#718093')+'" title="'+esc((p?party(p):'待确定')+' '+d.leading+'席')+'">'+(d.leading/seats>=.055?d.leading:'')+'</div>').join('')+'</div>':'<svg viewBox="10 5 300 154" role="img" aria-label="'+esc(scope+' '+basis)+'">'+positions.map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" opacity="'+(p&&seatPartyHidden.has(p) ? .12 : 1)+'" stroke="'+(p?'#aab5c3':'none')+'" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>';
- updateHTML('seatChart',seats?chart+'<div class="seat-chart-total"><strong>'+allocated+' / '+seats+'</strong><span>'+basis+' / 应选席次</span></div>':'<div class="empty">无此类席次</div>');
+ const showMajority=scope!=='全部地区'&&seats>0,positions=bar?[]:seatPositions(seats,showMajority),segments=[...sorted.filter(([,d])=>d.leading>0),['',{leading:Math.max(0,seats-allocated)}]].filter(([,d])=>d.leading>0);
+ const chart=bar?'<div class="seat-bar" role="img" aria-label="'+esc(scope+' '+basis)+'">'+segments.map(([p,d])=>'<div class="seat-bar-segment'+(p&&seatPartyHidden.has(p)?' faded':'')+'" style="flex:0 0 '+100*d.leading/seats+'%;background:'+(p?color(p):'#718093')+'" title="'+esc((p?party(p):'待确定')+' '+d.leading+'席')+'">'+(d.leading/seats>=.055?d.leading:'')+'</div>').join('')+'</div>':'<svg viewBox="'+seatArcViewBox(showMajority)+'" role="img" aria-label="'+esc(scope+' '+basis+(showMajority?'，过半 '+majoritySeats(seats)+' 席':''))+'">'+seatMajorityGuide(seats,showMajority)+positions.map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" opacity="'+(p&&seatPartyHidden.has(p) ? .12 : 1)+'" stroke="'+(p?'#aab5c3':'none')+'" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>';
+ updateHTML('seatChart',seats?chart+'<div class="seat-chart-total"><strong>'+allocated+' / '+seats+'</strong><span>'+basis+' / 应选席次</span>'+(showMajority?'<span class="seat-majority-caption">过半 '+majoritySeats(seats)+' 席</span>':'')+'</div>':'<div class="empty">无此类席次</div>');
  updateHTML('seatChartLegend',sorted.filter(([p,d])=>d.leading>0).map(([p,d])=>'<button data-seat-party="'+esc(p)+'" aria-pressed="'+!seatPartyHidden.has(p)+'">'+partyLabel(p)+' '+d.leading+'</button>').join('')+'<span class="small muted">待确定 '+Math.max(0,seats-allocated)+'</span>');
- $('seatChartNote').textContent=(scope==='全部地区'?'全部地区合计（并非单一议会，不计算过半门槛）':'本县市过半门槛：'+(seats?Math.floor(seats/2)+1:0)+'席')+' · '+(official?'依据中选会完整计票结果计算，仅使用中选会数据；并非正式公告。':'暂列席次不代表正式当选。')+' 点击政党图例突出或淡化席次。'+(bar?'':' 半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序。');
+ $('seatChartNote').textContent=(scope==='全部地区'?'全部地区合计（并非单一议会，不计算过半门槛）':'本县市过半门槛：'+(seats?Math.floor(seats/2)+1:0)+'席')+' · '+(official?'依据中选会完整计票结果计算，仅使用中选会数据；并非正式公告。':'暂列席次不代表正式当选。')+' 点击政党图例突出或淡化席次。'+(bar?'':' 半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序。'+(showMajority?' 虚线为半数参考线；过半须超过总席次的一半。':''));
 }
 $('seatChartLegend').onclick=e=>{const b=e.target.closest('[data-seat-party]');if(!b)return;const p=b.dataset.seatParty;if(seatPartyHidden.has(p))seatPartyHidden.delete(p);else seatPartyHidden.add(p);drawSeatChart()};
 let watched=new Set();
@@ -1028,9 +1041,9 @@ function partyStatistics(all,s){const cec=state.sources?.cec||{},out={};const ro
   }
   return '<svg class="history-seat-map" viewBox="'+view+'" role="img" aria-label="'+esc((city||'全部县市')+' '+categoryLabel(cat)+'席次分布')+'">'+insets+paths+'</svg>';
  }
- function historySeatArc(counts,seats){
+ function historySeatArc(counts,seats,showMajority=false){
   const items=seatArcItems(counts,seats);
-  return seats?'<svg class="history-seat-arc" viewBox="10 5 300 154" role="img" aria-label="半圆议员席次图">'+seatPositions(seats).map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" stroke="#aab5c3" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>':'<div class="history-seat-empty">无此类席次</div>';
+  return seats?'<svg class="history-seat-arc" viewBox="'+seatArcViewBox(showMajority)+'" role="img" aria-label="半圆议员席次图'+(showMajority?'，过半 '+majoritySeats(seats)+' 席':'')+'">'+seatMajorityGuide(seats,showMajority)+seatPositions(seats,showMajority).map((q,i)=>{const p=items[i]||'';return '<circle cx="'+q.x.toFixed(2)+'" cy="'+q.y.toFixed(2)+'" r="'+q.r.toFixed(2)+'" fill="'+(p?color(p):'#718093')+'" stroke="#aab5c3" stroke-width=".25"><title>'+esc(p?party(p):'待确定')+'</title></circle>'}).join('')+'</svg>':'<div class="history-seat-empty">无此类席次</div>';
  }
  function historySeatComparison(series,ps,full,s,all){
   const cec=state.sources?.cec||{},live={};
@@ -1039,13 +1052,13 @@ function partyStatistics(all,s){const cec=state.sources?.cec||{},out={};const ro
    const counts=ps.map(p=>[p,y.get(p,'seats')]).filter(([,n])=>Number.isInteger(n)&&n>0).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'zh-CN'));
    const allocated=counts.reduce((n,x)=>n+x[1],0),seats=y.year===2026?all.reduce((n,g)=>n+(Number(groups[g]?.[0]?.seats)||1),0):allocated;
    const map=y.year===2026?live:historySeatWinners[y.year]?.[category]||{};
-   const graphic=category==='council'?historySeatArc(counts,seats):historySeatMap(category,map);
+   const graphic=category==='council'?historySeatArc(counts,seats,!!city):historySeatMap(category,map);
    const legend=counts.map(([p,n])=>'<span class="history-seat-party">'+partyLabel(p)+' <strong>'+fmt(n)+'</strong></span>').join('');
-   return '<article class="history-seat-card"><h4>'+y.year+' <span>'+esc(y.year===2026?(full?'官方计票':'暂列席次'):'正式结果')+'</span></h4>'+graphic+'<div class="history-seat-number">'+fmt(allocated)+' / '+fmt(seats)+'</div><div class="history-seat-caption">'+(y.year===2026?(full?'计票完成当选':'暂列席次'):'当选席次')+' / 应选席次</div><div class="history-seat-parties">'+(legend||'<span class="muted">暂无席次</span>')+(seats>allocated?'<span class="history-seat-party">待确定 <strong>'+fmt(seats-allocated)+'</strong></span>':'')+'</div></article>';
+   return '<article class="history-seat-card"><h4>'+y.year+' <span>'+esc(y.year===2026?(full?'官方计票':'暂列席次'):'正式结果')+'</span></h4>'+graphic+'<div class="history-seat-number">'+fmt(allocated)+' / '+fmt(seats)+'</div><div class="history-seat-caption">'+(y.year===2026?(full?'计票完成当选':'暂列席次'):'当选席次')+' / 应选席次</div>'+(category==='council'&&city&&seats?'<div class="seat-majority-caption">过半 '+majoritySeats(seats)+' 席</div>':'')+'<div class="history-seat-parties">'+(legend||'<span class="muted">暂无席次</span>')+(seats>allocated?'<span class="history-seat-party">待确定 <strong>'+fmt(seats-allocated)+'</strong></span>':'')+'</div></article>';
   }).join('');
   const targets=city?[city]:order,missing=targets.filter(c=>!overviewGeometry.has(c)),failed=missing.filter(c=>historySeatGeoFailed.has(c));
   const status=category==='town'&&missing.length?'<div class="history-seat-status">乡镇地图已载入 '+(targets.length-missing.length)+' / '+targets.length+' 个县市'+(failed.length?' · '+failed.length+' 个加载失败 <button id="historySeatRetry">重试地图</button>':'')+'</div>':'';
-  return '<section class="history-seat-comparison"><h3>四届席次对比 · '+(city||'全部县市')+'</h3>'+status+'<div class="history-seat-grid">'+cards+'</div><p class="small muted">'+(category==='council'?'每个圆点代表一个席次；半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序；全部地区合计并非单一议会。':'地图按当届当选人或当前领先候选人党籍填色；浅灰为无此类选举，深灰为待确定。')+(category==='mayor'&&city?' 全图保留22县市，数字仅统计所选县市。':'')+' 2014、2018、2022地图复用已核对的现有行政区边界。'+(full?' 2026依据中选会完整计票结果，非正式公告。':' 2026暂列席次并非正式当选。')+'</p></section>';
+  return '<section class="history-seat-comparison"><h3>四届席次对比 · '+(city||'全部县市')+'</h3>'+status+'<div class="history-seat-grid">'+cards+'</div><p class="small muted">'+(category==='council'?'每个圆点代表一个席次；半圆按政党相对蓝绿位置排列（非正式联盟），图例按席次降序；单一县市议会虚线表示半数参考，过半须超过总席次的一半；全部地区合计并非单一议会。':'地图按当届当选人或当前领先候选人党籍填色；浅灰为无此类选举，深灰为待确定。')+(category==='mayor'&&city?' 全图保留22县市，数字仅统计所选县市。':'')+' 2014、2018、2022地图复用已核对的现有行政区边界。'+(full?' 2026依据中选会完整计票结果，非正式公告。':' 2026暂列席次并非正式当选。')+'</p></section>';
  }
  $('partyAnalysis').addEventListener('toggle',()=>{if($('partyAnalysis').open&&$('partyHistory').checked)drawPartyStats(groupKeys(category,city),current())});
  $('partyHistoryGraphs').addEventListener('click',e=>{if(e.target.closest('#historySeatRetry')){historySeatGeoFailed.clear();requestHistorySeatGeometry();return}const n=e.target.closest('[data-history-seat-county]');if(n)chooseCounty(city===n.dataset.historySeatCounty?'':n.dataset.historySeatCounty)});
