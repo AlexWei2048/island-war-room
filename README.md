@@ -11,3 +11,7 @@
 
 ## 地图
 22县市边界原样复制自岛屿调色盘 `assets/map-base.json`（blob ef58d7c46ffd0137a000c35f1053119c5f69efaf）；地图来源为内政部国土测绘中心开放行政区边界，经 [taiwan-atlas](https://github.com/dkaoster/taiwan-atlas) 转换、简化和投影。保留 MIT 许可文本 `LICENSE-taiwan-atlas.txt` 和岛屿调色盘许可 `LICENSE-island-palette.txt`。沿用其政党色值、外岛框和主图比例尺，县市标注为独立适配布局；地图不依赖原站网络请求。外岛位置经过移置，仅供选举展示。
+
+
+## 简体中文显示规范
+候选人姓名、政党和选区名称统一采用简体中文；姓名转换保留“乾”字（萧文乾、王乾明、郑乾龙）。原始姓名及其他原始字段存于 `roster.json` 的 `*Original` 字段，官方票数匹配使用原始姓名和号次，前端 API 仅返回显示字段。转换使用 OpenCC-JS 的传统字到简体字字典快照，许可见 `LICENSE-opencc-js.txt`。

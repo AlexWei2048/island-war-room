@@ -88,7 +88,7 @@ def cec_parse(body,group):
     try:no=number(tr[ix[0]])
     except ValueError:continue
     r=expected.get(no)
-    if not r or norm(tr[ix[1]])!=norm(r['name']) or no in found:raise ValueError('候选人号次/姓名不符')
+    if not r or norm(tr[ix[1]])!=norm(r.get('nameOriginal',r['name'])) or no in found:raise ValueError('候选人号次/姓名不符')
     found[no]=number(tr[ix[2]])
    break
  if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
@@ -142,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
   u=urlsplit(self.path);q=parse_qs(u.query)
   if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER)})
   if u.path=='/api/latest':return self.reply(latest())
-  if u.path=='/api/roster':return self.reply(ROSTER)
+  if u.path=='/api/roster':return self.reply([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER])
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]
    if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)
