@@ -402,6 +402,7 @@ def poll_category(category):
  if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留最后有效数据'}
 MEDIA_DIAG={}
 MEDIA_CONFIG=Path(os.environ.get('MEDIA_CONFIG_PATH',str(DB.parent/'media-feeds.json')))
+KAIVOTE_MISMATCH_LOGGED=set()
 def kaivote_parse(doc):
  # Real schema-2 envelope verified by production probe. Nested records are
  # accepted only when their geography, current timestamp and entire roster match.
@@ -446,7 +447,7 @@ def kaivote_parse(doc):
   for c in cands:
    no=number(get(c,'number','no','candNo','candidateNo','cand_no','號次','_key'));r=expected.get(no)
    name=get(c,'name','candidateName','cand_name','姓名')
-   if not r or r['id'] in votes or (name is not None and norm(name)!=norm(r.get('nameOriginal',r['name']))) or (name is None and g[0]['category']!='mayor-town'):raise ValueError('候选人名单不符')
+   if not r or r['id'] in votes or (name is not None and not dual_name_match(g,r,name)) or (name is None and g[0]['category']!='mayor-town'):raise ValueError('候选人名单不符')
    votes[r['id']]=number(get(c,'votes','vote','voteCount','count','tks','得票數'))
   if set(votes)!={r['id'] for r in g}:raise ValueError('候选人名单不完整')
   sent=get(obj,'sent','received','reported','boxesSent','stationsReported','tbox_rcv');total=get(obj,'total','expected','boxesTotal','stationsTotal','tbox_tot')
@@ -484,7 +485,12 @@ def kaivote_parse(doc):
        title=token(obj.get('title',''));geo=g[0];town=token(geo.get('townOriginal',''));city=token(geo.get('cecCityOriginal',''))
        if not town or town not in title or (city and city not in title) or '候選人得票數' not in title:raise ValueError('乡镇标题不匹配')
       out[k]=validate(obj,cs,g)
-     except (ValueError,TypeError,KeyError):bad[field]=bad.get(field,0)+1
+     except (ValueError,TypeError,KeyError) as e:
+      bad[field]=bad.get(field,0)+1
+      reason=str(e)
+      if reason=='候选人名单不符' and k not in KAIVOTE_MISMATCH_LOGGED:
+       KAIVOTE_MISMATCH_LOGGED.add(k)
+       print('KAIVOTE roster mismatch',json.dumps({'district':k,'expected':[[r['number'],r.get('nameOriginal',r['name'])] for r in g],'observed':[[get(c,'number','no','candNo','candidateNo','cand_no','號次','_key'),get(c,'name','candidateName','cand_name','姓名')] for c in cs]},ensure_ascii=False)[:5000],flush=True)
      return
     for k,v in obj.items():
      if isinstance(v,(dict,list)):walk(v,ctx+(str(k),))
@@ -914,8 +920,8 @@ def explicit_media_calls(group,cands,no_key,kind):
   else:declared=False
   if declared:out[expected[number(c[no_key])]]='◎'
  return out
-def udn_council_name_match(group,row,observed):
- # UDN frequently omits the romanized portion of a registered dual name.
+def dual_name_match(group,row,observed):
+ # Some publishers omit the romanized portion of a registered dual name.
  # Accept only an exact Han-name prefix, with a wholly Latin suffix in the
  # registered name, unique among candidates in the same district.
  raw=row.get('nameOriginal',row['name']);token=candidate_name_token(observed)
@@ -924,10 +930,12 @@ def udn_council_name_match(group,row,observed):
   full=candidate_name_token(r.get('nameOriginal',r['name']))
   m=re.fullmatch(r"([\u3400-\u9fff\U00020000-\U000323af]+)([A-Za-z\u00c0-\u024f\u0300-\u036f'\-]+)",full)
   return m.group(1) if m else full
- # Explicit same-district spelling variant confirmed in live publisher data.
- if row.get('number')==4 and raw=='戴瑋姗' and token=='戴瑋姍' and any(r.get('nameOriginal',r['name'])=='戴瑋姗' for r in group):
-  return True
  return token==short_name(row) and sum(short_name(r)==token for r in group)==1
+def udn_council_name_match(group,row,observed):
+ raw=row.get('nameOriginal',row['name']);token=candidate_name_token(observed)
+ # Explicit spelling variant confirmed in live UDN data.
+ if row.get('number')==4 and raw=='戴瑋姗' and token=='戴瑋姍':return True
+ return dual_name_match(group,row,observed)
 UDN_COUNCIL_MISMATCH_LOGGED=set()
 def udn_council_parse(doc,code,observed):
  county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
