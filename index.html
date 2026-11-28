@@ -760,6 +760,22 @@ const verifiedElectorate2026={"council:10002:08":44384,"council:10002:11":2504,"
 // Each entry is [official total electorate, number of districts in this partition].
 // Subtracting the other districts' verified valid votes yields a conservative upper bound, NOT an exact electorate.
 const countyElectoratePartitions2026={"council:10004":[479090,14],"township:10004":[478966,13],"council:66000":[2368839,17],"council:10008":[399972,8],"council:10010":[412830,7],"township:10010":[412641,18],"township:10016":[92117,6],"township:64000":[7345,3]};
+// Official CEC 2026 mayor electorate statistics for the exact geographical coverage.
+// Council voters in these regional constituencies are a subset of the mayor electorate.
+// Upper bounds only, not exact council electorates. Each number is from the SC total row.
+const geographicElectorateUpperBounds2026={
+ "council:10004:07":10544+7309, // SC/10004000800000000.html + SC/10004001200000000.html
+ "council:10004:08":17863, // SC/10004000700000000.html
+ "council:66000:03":67745+46449+65829, // SC/66000002300000000.html, 024, 025
+ "council:66000:14":40372+11869+19669+8974 // SC/66000001000000000.html, 020, 019, 029
+};
+// Fixed, independently reported election-night outcomes, NOT CEC proclamation or a vote feed.
+// Used only with the exact complete CEC count, one candidate/seat, no quota or contrary official mark.
+// The two indigenous electoral statistics pages still return HTTP 403.
+const corroboratedCompletedResults2026={
+ "council:10008:08":{id:"council:10008:08:001",votes:8212,source:"https://www.nownews.com/news/6896018",second:"https://newtalk.tw/news/view/2026-11-28/1074344",label:"中选会完整计票；今日新闻、新头壳开票结果报道交叉核验"},
+ "council:10010:07":{id:"council:10010:07:001",votes:2118,source:"https://www.cna.com.tw/news/aipl/202611280219.aspx",second:"https://newtalk.tw/news/view/2026-11-28/1074338",label:"中选会完整计票；中央社、新头壳开票结果报道交叉核验"}
+};
 function provenElectorateUpperBounds(groupMap,cec,electorate){
  const out={};
  for(const [prefix,[total,count]] of Object.entries(countyElectoratePartitions2026)){
@@ -771,6 +787,7 @@ function provenElectorateUpperBounds(groupMap,cec,electorate){
   if(sum>total)continue;
   for(const g of districts)out[g]=total-sum+lower[g];
  }
+ for(const [g,n] of Object.entries(geographicElectorateUpperBounds2026))if(groupMap[g]&&completeCount(cec.data?.[g],groupMap[g])&&Object.values(cec.data[g].rows).reduce((a,b)=>a+b,0)<=n)out[g]=Math.min(out[g]??Infinity,n);
  return out;
 }
 const completeCount=(d,rows)=>!!d&&!d.partial&&Number.isInteger(d.total)&&d.total>0&&d.sent===d.total&&rows.length>0&&rows.every(x=>Number.isInteger(d.rows?.[x.id])&&d.rows[x.id]>=0);
@@ -881,6 +898,11 @@ function completedCountMarks(groupMap,cec,allocate,electorate=verifiedElectorate
   }else if(rows.length!==1||d.rows[rows[0].id]*5<n)continue;
   result[g]=Object.fromEntries(rows.map(r=>[r.id,'◎']));
  }
+ // Supplement the two missing indigenous qualification records using explicit completed-count reports.
+ for(const [g,e] of Object.entries(corroboratedCompletedResults2026)){
+  const rows=groupMap[g]||[],d=cec.data?.[g];if(rows.length!==1||rows[0].id!==e.id||rows[0].seats!==1||rows[0].quota!==0||!completeCount(d,rows)||d.rows[e.id]!==e.votes||Object.keys(result[g]||{}).length)continue;
+  result[g]={[e.id]:'◎'};
+ }
  return result;
 }
 let completedMarks={};
@@ -888,7 +910,7 @@ const officialMark=(s,g,r)=>s===state.sources?.cec?completedMarks[g]?.[r.id]||''
 const officialWinner=(s,g,r)=>['◎','●'].includes(officialMark(s,g,r));
 function provisionalSeatLabel(g,s,r,reserved){if(completeCount(s.data?.[g],groups[g]||[])){const a=groups[g]||[],d=state.sources?.cec?.data?.[g];if(!completeCount(d,a))return '待核官方完整票数';if(a.length<=Number(a[0]?.seats||1)&&!verifiedElectorate2026[g]&&!Number.isInteger(d.electorate))return '待核最低得票门槛';return '计票完成 · 待确定'}return reserved.has(r.id)?'妇保暂列':'暂列席次'}
 const ELECTED_STAMP="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 130 130\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M -17.328915,71.896553 A 26.915119,27.283819 0 1 1 -71.159153,71.896553 A 26.915119,27.283819 0 1 1 -17.328915,71.896553 z\" transform=\"matrix(2.2424996,0,0,2.2121955,164.21723,-94.049231)\" style=\"fill:none;stroke:#ee1d23;stroke-width:4.1690526\"/><g style=\"fill:#EE1D23\"><rect width=\"10\" height=\"126\" x=\"60\" y=\"2\"/><rect width=\"10\" height=\"63\" x=\"-94.852814\" y=\"0\" transform=\"matrix(-0.7071068,-0.7071068,-0.7071068,0.7071068,0,0)\"/></g></svg>";
-const officialTag=(s,g,r)=>{const parent=g.startsWith('mayor-town:')?'mayor:'+g.split(':')[1]:g,mark=officialMark(state.sources?.cec||{},parent,r);if(['◎','●'].includes(mark))return '<span class="official-tag" title="根据中选会完整计票结果确定当选；正式结果以公告为准" aria-label="计票完成当选">'+ELECTED_STAMP+'</span>';if(mark==='?'||mark==='？')return '<span class="seat-tag">同票待抽签</span>';return ''};
+const officialTag=(s,g,r)=>{const parent=g.startsWith('mayor-town:')?'mayor:'+g.split(':')[1]:g,mark=officialMark(state.sources?.cec||{},parent,r);if(['◎','●'].includes(mark))return '<span class="official-tag" title="'+esc(corroboratedCompletedResults2026[parent]?.id===r.id&&!confirmedOfficialMark(state.sources?.cec?.data?.[parent],groups[parent]||[],r)?corroboratedCompletedResults2026[parent].label+'；正式结果以公告为准':'根据中选会完整计票结果确定当选；正式结果以公告为准')+'" aria-label="计票完成当选">'+ELECTED_STAMP+'</span>';if(mark==='?'||mark==='？')return '<span class="seat-tag">同票待抽签</span>';return ''};
 let seatPartyHidden=new Set(),seatChartState=null,seatChartType='auto',seatChartBasis='official';
 $('seatChartType').onchange=e=>{seatChartType=e.target.value;drawSeatChart()};$('seatChartBasis').onchange=e=>{seatChartBasis=e.target.value;drawSeatChart()};
 function seatPositions(n){
