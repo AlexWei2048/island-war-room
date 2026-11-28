@@ -35,8 +35,8 @@ class CollectorTests(unittest.TestCase):
   self.assertIn('2014 / 2018 / 2022 / 2026',html)
   self.assertIn('historical(first,firstTotal,2014)',html)
   self.assertNotIn('三届',html)
-  for year in (2014,2018):
-   self.assertNotIn('historyPalette'+str(year),html)
+  self.assertNotIn('historyPalette',html)
+  self.assertNotIn('查看岛屿调色盘2022数据',html)
   first=json.loads(html.split('const history2014=',1)[1].splitlines()[0].removesuffix(';'))
   for category in first.values():
    self.assertNotIn('台湾民众党',category[''])
