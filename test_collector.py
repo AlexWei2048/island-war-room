@@ -21,6 +21,14 @@ class CollectorTests(unittest.TestCase):
   html=(s.ROOT/'index.html').read_text()
   self.assertIn('src="/party-emblems.js?v=64e7d4799588-history-v2"',html)
   self.assertIn("typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS",html)
+ def test_party_winner_navigation_wired(self):
+  html=(s.ROOT/'index.html').read_text()
+  for id in ('partyWinnersPanel','partyWinnersTitle','partyWinnersLeading','partyWinnersOfficial','partyWinnersClose','partyWinnersList'):
+   self.assertEqual(html.count('id="'+id+'"'),1)
+  self.assertIn('function collectPartyWinners(',html)
+  self.assertIn('const ids=partyLeadingIds(g,s);',html)
+  self.assertIn('data-party-winner-district',html)
+  self.assertIn("aria-controls=\"partyWinnersPanel\"",html)
  def test_four_election_history_aggregates(self):
   html=(s.ROOT/'index.html').read_text()
   expected={2014:{'mayor':[84,12261784,22],'council':[1600,12178571,907],'town':[490,3408365,204]},2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
