@@ -109,6 +109,19 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(s.cec_parse(html,group)['rows'],{'a':1234,'b':0})
    for invalid in [html.replace('1/4','0/4'),html.replace('甲','丙'),html.replace('11/28','11/27'),html.replace('1,234','—')]:
     with self.assertRaises(ValueError):s.cec_parse(invalid,group)
+ def test_cec_withdrawn_blank_ballot_number(self):
+  group=[{'number':1,'name':'甲','id':'a'},{'number':3,'name':'乙','id':'b'}]
+  header='<tr><th>號次</th><th>姓名</th><th>性別</th><th>得票數</th><th>得票率%</th><th>推薦之政黨</th></tr>'
+  blank='<tr><td>2</td><td></td><td></td><td>0</td><td>0.00</td><td></td></tr>'
+  page='<p>資料更新時間：11/28 23:37</p><p>已送/應送: 19/19</p><table>'+header+'<tr><td>1</td><td>甲</td><td>男</td><td>3285</td><td>33.29</td><td>中國國民黨</td></tr>'+blank+'<tr><td>3</td><td>乙</td><td>男</td><td>6584</td><td>66.71</td><td>中國國民黨</td></tr></table>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,23,38,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(page,group)['rows'],{'a':3285,'b':6584})
+   for bad in [blank.replace('<td>0</td>','<td>1</td>'),blank.replace('<td></td>','<td>丙</td>',1),blank.replace('<td>2</td>','<td>1</td>')]:
+    with self.assertRaises(ValueError):s.cec_parse(page.replace(blank,bad),group)
+ def test_maolin_roster_official_name(self):
+  r=s.GROUP['township:64000:64000360'][0]
+  self.assertEqual((r['number'],r['name'],r['nameOriginal']),(1,'骆韦志','駱韋志'))
+  self.assertTrue(s.cec_name_match(r,'駱韋志'))
  def test_no_first_district_gate(self):
   g={str(i):[{'category':'mayor','page':str(i)}] for i in range(12)}
   def fake(url):

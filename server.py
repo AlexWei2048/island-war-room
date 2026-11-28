@@ -246,6 +246,10 @@ def cec_parse(body,group):
     try:no=number(tr[ix[0]])
     except ValueError:continue
     r=expected.get(no)
+    # CEC retains withdrawn ballot numbers as unnamed zero-vote placeholder rows.
+    # Accept only a missing roster number with no identity, party, gender or mark.
+    if not r and no>0 and not norm(tr[ix[1]]) and number(tr[ix[2]])==0 and all(not norm(tr[h.index(k)]) for k in ('性別','推薦之政黨','註記') if k in h):
+     continue
     if not r or not cec_name_match(r,tr[ix[1]]) or no in found:raise ValueError('候选人号次/姓名不符')
     found[no]=number(tr[ix[2]])
     if mi is not None and norm(tr[mi]):marks[expected[no]['id']]=norm(tr[mi])
@@ -334,6 +338,11 @@ def collect_category(category):
  # Small rotating probes until a valid result arrives. Then bounded batches.
  limit=(18 if category=='mayor-town' else 18 if category=='town' else 22 if category=='mayor' else 36) if category in READY else (22 if category=='mayor' else 18 if category=='council' else 12 if category=='town' else 6)
  # Preserve rotating fairness; prioritize unfinished races after the first validated cycle.
+ # Resume prioritization immediately on restart when a persisted CEC snapshot exists.
+ if category not in READY:
+  with connect() as db:
+   saved_ids={r[0] for r in db.execute("SELECT DISTINCT district FROM snapshots WHERE source='cec'")}
+  if any(k in saved_ids for k,_ in items):READY.add(category)
  if category in READY:
   with connect() as db:
    recent=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY district) a ON s.rowid=a.id").fetchall()
@@ -368,6 +377,11 @@ def collect_category(category):
  covered=sum(k in current for k,_ in items);completed=sum(k in current and current[k]['sent']==current[k]['total'] for k,_ in items)
  errors={x:outcomes.count(x) for x in set(outcomes)}
  COLLECTION[category]={'checked_at':observed,'districts':len(items),'checked':len(batch),'validated':count,'covered':covered,'complete':completed,'outcomes':errors}
+ # Publish concise, exact gap IDs and progress to production logs for reconciliation.
+ missing_ids=[k for k,_ in items if k not in current]
+ incomplete=[{'district':k,'sent':current[k]['sent'],'total':current[k]['total'],'as_of':current[k]['as_of'],'last_outcome':LAST_OUTCOMES.get(k,{}).get('outcome')} for k,_ in items if k in current and current[k]['sent']!=current[k]['total']]
+ COLLECTION[category]['missing_districts']=missing_ids
+ COLLECTION[category]['incomplete_districts']=incomplete
  print('CEC',category,json.dumps(COLLECTION[category],ensure_ascii=False),flush=True)
  return count
 def preflight():
