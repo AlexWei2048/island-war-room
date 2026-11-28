@@ -59,9 +59,13 @@ def inspect_public(sid):
    except ValueError:
     if sid=='ebc' and 'vote2026.json' in u:item['raw_sample']=b[:4500];item['raw_tail']=b[-500:]
     parser=Assets();parser.feed(b)
-    if sid in ('ltn','udn') and parser.script_data:item['script_data']=parser.script_data[:12]
+    if sid in ('ltn','udn','voco','rti') and parser.script_data:item['script_data']=parser.script_data[:12]
     if sid in ('udn','voco','rti','knews','cti','gvm'):
      item['data_hints']=[line.strip()[:500] for line in b.splitlines() if re.search(r'(?i)(?:data-(?:api|url|endpoint)|\.json|vote2026.*(?:api|result|data))',line)][:18]
+    if sid in ('voco','rti','knews','cti','gvm'):
+     item['inline_requests']=[b[max(0,m.start()-220):m.end()+420] for m in re.finditer(r'(?i)\bfetch\s*\(|\bgetJSON\s*\(|(?:const|let|var)\s+(?:API|DATA_URL|API_BASE|FEED_URL|ENDPOINT)\b|data-(?:api|url|endpoint)\s*=',b)][:12]
+     if sid in ('knews','gvm'):
+      item['page_frames']=[{'url':v} for v in parser.urls if 'election' in v.lower() or 'vote' in v.lower()][:15]
     for v in parser.urls:
      try:
       x=urljoin(u,v);a=urlsplit(x)
@@ -74,6 +78,11 @@ def inspect_public(sid):
  # Read at most four public first-party scripts, favor application bundles.
  # Discovery only: do not follow or activate an inferred data endpoint.
  scripts=sorted(assets,key=lambda u:(not bool(re.search(r'(?i)(realtime|live|count|open|result|vote)\b',urlsplit(u).path)),bool(re.search(r'(?i)candidate|cities|seats|all_rwd|default\.js|/c\.js',urlsplit(u).path)),not bool(re.search(r'(?i)main|app|election|index',urlsplit(u).path)),u))[:6]
+ if sid=='rti':
+  scripts=sorted(assets,key=lambda u:(not bool(re.search(r'/results(?:-council)?\.',urlsplit(u).path)),u))[:4]
+ if sid=='cti':
+  # The Nuxt entry script is declared by the page; prioritize its main module.
+  scripts=sorted(assets,key=lambda u:(not bool(re.search(r'/[^/]+\.js$',urlsplit(u).path)),u))[:10]
  for u in scripts:
   try:
    b=get(sid,u);links.update(hints(sid,u,b))
@@ -90,6 +99,11 @@ def inspect_public(sid):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)
       if allowed(sid,v) and not urlsplit(v).fragment:links.add(v)
+   if sid in ('rti','cti','voco'):
+    item['request_context']=[b[max(0,m.start()-150):m.end()+350] for m in re.finditer(r'(?i)\bfetch\s*\(|\$fetch\s*\(|useFetch\s*\(|\.json\b|https?://[^"''\s]+(?:api|vote|result)|(?:API_BASE|DATA_URL|FEED_URL)',b)][:18]
+    if sid=='rti' and re.search(r'/results(?:-council)?\.',urlsplit(u).path):
+     item['script_head']=b[:6000]
+     links.update(hints(sid,LANDING[sid],b))
    report.append(item)
   except urllib.error.HTTPError as e:report.append({'script':u,'http':e.code})
   except Exception as e:report.append({'script':u,'error':type(e).__name__})
