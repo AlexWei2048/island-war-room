@@ -680,7 +680,26 @@ def udn_parse(doc,observed):
    out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'source' if raw_time else 'observed'}
   except (ValueError,TypeError,KeyError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
+def udn_town_parse(doc,code,observed):
+ county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
+ if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
+ ts=stamp(doc.get('updatedAt') or doc.get('updateTime') or observed)
+ sent,total=number(doc['station']['active']),number(doc['station']['total'])
+ if not 0<sent<=total:return {}
+ out={};seen=set()
+ for area in doc['area_list']:
+  try:
+   key='mayor-town:'+county+':'+str(area['district']).zfill(3);g=MAYOR_TOWNS[key]
+   if key in seen:out.pop(key,None);continue
+   seen.add(key)
+   if city_token(area['desc']) not in (city_token(g[0]['townOriginal']),city_token(g[0]['townDisplay'])):continue
+   votes=media_mayor_rows(g,area['candidates'],'number','name','votes')
+   # County station totals are NOT township station totals.
+   out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'source' if doc.get('updatedAt') or doc.get('updateTime') else 'observed'}
+  except (ValueError,KeyError,TypeError):continue
+ return out
 def poll_udn():
+ cursor=0
  while now()<END:
   delay=60
   try:
@@ -693,11 +712,23 @@ def poll_udn():
    print('UDN LIVE',json.dumps(MEDIA_DIAG['udn'],ensure_ascii=False),flush=True)
    nonempty=next((c for c in doc.values() if isinstance(c,dict) and c.get('candidate')),None)
    if nonempty is not None:print('UDN candidate sample',json.dumps(media.json_shape(nonempty),ensure_ascii=False)[:3000],flush=True)
-   for endpoint in ('votecounting_member','votecounting_mayor?city=tpc'):
+   for endpoint in ('votecounting_member','votecounting_first'):
     try:
      payload=json.loads(media.get('udn',UDN_BASE+endpoint))
      print('UDN detail',endpoint,json.dumps(media.json_shape(payload),ensure_ascii=False)[:4500],flush=True)
     except Exception as e:print('UDN detail error',endpoint,type(e).__name__,str(e)[:100],flush=True)
+   codes=list(UDN_CODES);town_n=0
+   for _ in range(4):
+    code=codes[cursor%len(codes)];cursor+=1
+    try:
+     payload=json.loads(media.get('udn',UDN_BASE+'votecounting_mayor?city='+code))
+     town_n+=sum(save('udn',k,p)!='stale' for k,p in udn_town_parse(payload,code,now().isoformat()).items())
+    except Exception as e:
+     print('UDN town error',code,type(e).__name__,str(e)[:100],flush=True)
+     if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):break
+   MEDIA_DIAG['udn']['town_valid']=town_n
+   if town_n:STATE['udn'].update(state='ok',message=f'本轮 {n} 个县市、{town_n} 个乡镇有效回报')
+   print('UDN TOWNS',town_n,flush=True)
   except Exception as e:
    print('UDN error',type(e).__name__,str(e)[:160],flush=True)
    STATE['udn']={**STATE['udn'],'state':'degraded','message':'公开接口异常，保留有效票数'}
@@ -810,7 +841,7 @@ def latest_uncached():
  for sid in media.HOSTS:
   if result[sid]['data'] and result[sid]['state']=='unconfigured':result[sid].update(state='degraded',message='保留上一轮已验证票数')
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
- for sid in ('cec','kaivote'):
+ for sid in ('cec','kaivote','udn'):
   result[sid]['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':sum(s==sid and d in MAYOR_TOWNS for s,d,_ in items)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
  result['cec']['coverage']['town']['configured']=len({**TOWN_PROBE_PAGES,**TOWN_PAGES})
@@ -867,7 +898,7 @@ class Handler(BaseHTTPRequestHandler):
    county=q.get('county',[''])[0]
    if not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS:return self.reply({'error':'invalid county'},status=400)
    source=q.get('source',['cec'])[0]
-   if source not in ('cec','kaivote'):return self.reply({'error':'invalid source'},status=400)
+   if source not in ('cec','kaivote','udn'):return self.reply({'error':'invalid source'},status=400)
    return self.reply(mayor_town_latest(county,source))
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]

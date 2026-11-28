@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
+PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171','https://imgcdn.cna.com.tw/embed/2026election/assets/sheets-api.js'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -58,6 +58,7 @@ def inspect_public(sid):
     j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__);item['sample']=json_shape(j)
     if sid=='voco' and 'voco-election-data.php' in u:item['payload_head']=b[:11000]
    except ValueError:
+    if sid=='cna' and 'sheets-api.js' in u:item['script_head']=b[:14000]
     if sid=='ebc' and 'vote2026.json' in u:item['raw_sample']=b[:4500];item['raw_tail']=b[-500:]
     parser=Assets();parser.feed(b)
     if sid in ('ltn','udn','voco','rti') and parser.script_data:item['script_data']=parser.script_data[:12]

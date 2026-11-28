@@ -221,4 +221,14 @@ class CollectorTests(unittest.TestCase):
    self.assertIsNone(rows['mayor:63000']['sent'])
    doc['stale']=True
    with self.assertRaises(ValueError):s.voco_parse(doc,'mayors')
+ def test_udn_town_votes_not_county_station_progress(self):
+  key=next(k for k in s.MAYOR_TOWNS if k.startswith('mayor-town:63000:'))
+  g=s.MAYOR_TOWNS[key]
+  doc={'city':'台北市','station':{'active':1,'total':1790},'area_list':[{'district':key.split(':')[-1],'desc':g[0]['townOriginal'],'candidates':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':10} for r in g]}]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows=s.udn_town_parse(doc,'tpc','2026-11-28T16:05:00+08:00')
+   self.assertIn(key,rows)
+   self.assertIsNone(rows[key]['total'])
+   doc['area_list'][0]['desc']='错误地名'
+   self.assertFalse(s.udn_town_parse(doc,'tpc','2026-11-28T16:05:00+08:00'))
 if __name__=='__main__':unittest.main()
