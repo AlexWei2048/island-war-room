@@ -19,3 +19,12 @@ assert.deepEqual(list(['a','b','c'],'A','pending').map(x=>x.r.id),['4','5']);
 cec.data.a.marks={'2':'◎'};assert.deepEqual(list(['a'],'A','lost'),[]);
 cec.data.a.marks={'2':'◎','3':'●'};delete cec.data.a.rows['1'];assert.deepEqual(list(['a'],'A','lost'),[]);
 console.log('7 party candidate list cases passed');
+
+const confirmedOfficialMark=new Function('return ('+html.match(/const confirmedOfficialMark=([^\n]+);/)[1]+')')();
+const officialRows=[{id:'a'},{id:'b'}],winner=officialRows[0],complete={sent:4,total:4,marks_available:true,rows:{a:100,b:20},marks:{a:'◎'}};
+for(const [name,d,expected] of [['完成并确认',complete,'◎'],['妇保当选',{...complete,marks:{a:'●'}},'●'],['尚未完成',{...complete,sent:3},''],['无官方标记列',{...complete,marks_available:false},''],['缺候选人票数',{...complete,rows:{a:100}},''],['部分数据',{...complete,partial:true},''],['零投开票所',{...complete,total:0,sent:0},''],['媒体宣布',{...complete,marks:{},media_calls:{a:'◎'}},''],['完成但未标记',{...complete,marks:{}},'']])assert.equal(confirmedOfficialMark(d,officialRows,winner),expected,name);
+assert.equal(confirmedOfficialMark(complete,officialRows,officialRows[1]),'');
+const tagSource=html.split('\n').find(l=>l.startsWith('const officialTag='));
+assert.ok(tagSource.includes('officialMark(state.sources?.cec||{},parent,r)'));
+assert.ok(!tagSource.includes('media_calls')&&!tagSource.includes('news_calls')&&!tagSource.includes('officialMark(s,'));
+console.log('10 official mark cases and source isolation passed');
