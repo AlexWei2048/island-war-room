@@ -16,6 +16,19 @@ class CollectorTests(unittest.TestCase):
   html=(s.ROOT/'index.html').read_text()
   self.assertIn('src="/party-emblems.js?v=64e7d4799588"',html)
   self.assertIn("typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS",html)
+ def test_three_election_history_aggregates(self):
+  html=(s.ROOT/'index.html').read_text()
+  expected={2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
+  for year,categories in expected.items():
+   data=json.loads(html.split('const history'+str(year)+'=',1)[1].splitlines()[0].removesuffix(';'))
+   for category,totals in categories.items():
+    scopes=data[category]
+    self.assertEqual([sum(a[i] for a in scopes[''].values()) for i in range(3)],totals)
+    self.assertEqual(len(scopes)-1,17 if category=='town' else 22)
+    for party,values in scopes[''].items():
+     self.assertEqual([sum(county.get(party,[0,0,0])[i] for key,county in scopes.items() if key) for i in range(3)],values)
+  for id in ('partyHistoryCharts','partyHistoryGraphs','partyHistoryLimit','partyHistoryMetric'):
+   self.assertEqual(html.count('id="'+id+'"'),1)
  def test_rotate(self):
   s.CURSORS.clear()
   a=list(range(22))
