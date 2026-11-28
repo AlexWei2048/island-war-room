@@ -93,6 +93,36 @@ class CollectorTests(unittest.TestCase):
   r=s.mayor_town_latest('63000')['data']['township:63000:63000010']
   self.assertEqual(r['rows'],{'a':99})
   self.assertNotIn('marks',r)
+ def test_coverage_audit_complete_and_missing(self):
+  g='mayor:63000';rows={r['id']:100 for r in s.GROUP[g]}
+  valid={'rows':rows,'sent':2,'total':2}
+  different={**valid,'rows':{**rows,next(iter(rows)):101}}
+  result=s.coverage_audit([('cec',g,json.dumps(valid)),('udn',g,json.dumps(different)),('kaivote',g,json.dumps({'rows':{},'sent':2,'total':2}))])
+  self.assertEqual(result['cec']['mayor']['reported'],1)
+  self.assertEqual(result['cec']['mayor']['complete'],1)
+  self.assertEqual(result['udn']['mayor']['different'][0]['id'],g)
+  self.assertEqual(result['kaivote']['mayor']['reported'],0)
+  self.assertEqual(result['cec']['mayor-town']['total'],368)
+  self.assertEqual(result['cec']['council']['total'],221)
+  self.assertEqual(result['cec']['town']['total'],204)
+  result=s.coverage_audit([('cec',g,json.dumps({**valid,'sent':1})),('udn',g,json.dumps(valid))])
+  self.assertEqual(result['udn']['mayor']['same'],0)
+  self.assertEqual(result['udn']['mayor']['awaiting_official'],1)
+ def test_online_backup_integrity(self):
+  from pathlib import Path
+  import sqlite3
+  with tempfile.TemporaryDirectory() as path:
+   db=Path(path)/'test.sqlite'
+   with sqlite3.connect(db) as conn:
+    conn.execute('CREATE TABLE votes(n INTEGER)')
+    conn.execute('INSERT INTO votes VALUES(123)')
+   with patch.object(s,'DB',db),patch.object(s,'BACKUP_STATUS',{}):
+    s.backup_database()
+    files=list((db.parent/'backups').glob('*.sqlite'))
+    self.assertEqual(len(files),1)
+    with sqlite3.connect(files[0]) as conn:
+     self.assertEqual(conn.execute('SELECT n FROM votes').fetchone()[0],123)
+    self.assertEqual(s.BACKUP_STATUS['state'],'ok')
  def test_latest_cache_bytes(self):
   import json,gzip
   s.LATEST_CACHE.update(at=0,payload=None,json=None,gzip=None)
