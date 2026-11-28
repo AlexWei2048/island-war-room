@@ -58,6 +58,7 @@ TOWN_PROBE_PAGES=town_probe_pages()
 DIRECTORY.update(historical_format_probes=len(TOWN_PROBE_PAGES))
 print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 SOURCES={
+'yahoo':{'name':'Yahoo新闻','url':'https://tw.news.yahoo.com/topic/2026election/','kind':'媒体'},
 'newtalk':{'name':'Newtalk新闻','url':'https://newtalk.tw/event/vote2026','kind':'中选会数据转引','interval':60},
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
@@ -613,7 +614,7 @@ def pts_council_parse(doc):
    except (ValueError,TypeError,KeyError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
  return out,bad
 def poll_pts():
- council_url=None;next_discovery=0
+ council_url=None;next_discovery=0;pts_detail_cursor=0
  while now()<END:
   delay=60;counts={};bad={};checked=now().isoformat()
   try:
@@ -628,6 +629,13 @@ def poll_pts():
    print('PTS error',type(e).__name__,str(e)[:140],flush=True)
    if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
     time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
+  # Explicit public route found in PTS's CylyqOMV.js. Inspect actual schema before activating.
+  if time.monotonic()>=next_discovery:
+   try:
+    for route in ('councils-v2/63000','mayors/63000'):
+     doc=json.loads(pts_get(PTS_API+route))
+     print('PTS VERIFIED ROUTE',route,json.dumps(media.json_shape(doc),ensure_ascii=False)[:15000],flush=True)
+   except Exception as e:print('PTS VERIFIED ROUTE error',str(e)[:160],flush=True)
   try:
    if not council_url and time.monotonic()>=next_discovery:
     next_discovery=time.monotonic()+600
