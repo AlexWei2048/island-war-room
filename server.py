@@ -68,7 +68,7 @@ with connect() as db:
  db.execute('CREATE INDEX IF NOT EXISTS history ON snapshots(source,district,stamp)')
  db.execute('CREATE TABLE IF NOT EXISTS checks(source TEXT,district TEXT,checked TEXT,stamp TEXT,PRIMARY KEY(source,district))')
 CACHE_LOCK=threading.Lock()
-LATEST_CACHE={'at':0,'payload':None}
+LATEST_CACHE={'at':0,'payload':None,'json':None,'gzip':None}
 STATIC={}
 THREADS={}
 def now():return datetime.datetime.now(TZ)
@@ -281,7 +281,9 @@ def latest_uncached():
 def latest():
  with CACHE_LOCK:
   if LATEST_CACHE['payload'] is None or time.monotonic()-LATEST_CACHE['at']>=3:
-   LATEST_CACHE.update(at=time.monotonic(),payload=latest_uncached())
+   payload=latest_uncached()
+   raw=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
+   LATEST_CACHE.update(at=time.monotonic(),payload=payload,json=raw,gzip=gzip.compress(raw,compresslevel=3))
   return LATEST_CACHE['payload']
 def mayor_town_latest(county):
  parent='mayor:'+county
@@ -301,10 +303,10 @@ def mayor_town_latest(county):
   out[g['mapId']]=item
  return {'source':'cec','category':'mayor-town','county':county,'configured':len(keys),'validated':len(out),'data':out}
 class Handler(BaseHTTPRequestHandler):
- def reply(self,obj,typ='application/json; charset=utf-8',status=200,cache='no-store'):
+ def reply(self,obj,typ='application/json; charset=utf-8',status=200,cache='no-store',precompressed=None):
   b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()
   encoded='gzip' in self.headers.get('Accept-Encoding','').lower() and len(b)>2048
-  if encoded:b=gzip.compress(b,compresslevel=3)
+  if encoded:b=precompressed if precompressed is not None else gzip.compress(b,compresslevel=3)
   self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control',cache);self.send_header('Vary','Accept-Encoding');self.send_header('X-Content-Type-Options','nosniff')
   if encoded:self.send_header('Content-Encoding','gzip')
   self.end_headers()
@@ -313,7 +315,10 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   u=urlsplit(self.path);q=parse_qs(u.query)
   if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER),'collectors':{k:v.is_alive() for k,v in THREADS.items()},'collection':COLLECTION.copy()})
-  if u.path=='/api/latest':return self.reply(latest())
+  if u.path=='/api/latest':
+   latest()
+   with CACHE_LOCK:raw,compressed=LATEST_CACHE['json'],LATEST_CACHE['gzip']
+   return self.reply(raw,precompressed=compressed)
   if u.path=='/api/roster':return self.reply(ROSTER_PUBLIC,cache='public, max-age=300')
   if u.path=='/api/mayor-towns':
    county=q.get('county',[''])[0]

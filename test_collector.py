@@ -93,4 +93,10 @@ class CollectorTests(unittest.TestCase):
   r=s.mayor_town_latest('63000')['data']['township:63000:63000010']
   self.assertEqual(r['rows'],{'a':99})
   self.assertNotIn('marks',r)
+ def test_latest_cache_bytes(self):
+  import json,gzip
+  s.LATEST_CACHE.update(at=0,payload=None,json=None,gzip=None)
+  result=s.latest()
+  self.assertEqual(json.loads(s.LATEST_CACHE['json']),result)
+  self.assertEqual(gzip.decompress(s.LATEST_CACHE['gzip']),s.LATEST_CACHE['json'])
 if __name__=='__main__':unittest.main()
