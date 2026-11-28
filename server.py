@@ -4,7 +4,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from urllib.parse import urlsplit,parse_qs
+from urllib.parse import urlsplit,parse_qs,urljoin
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 ROOT=Path(__file__).resolve().parent
 TZ=datetime.timezone(datetime.timedelta(hours=8))
@@ -15,6 +16,10 @@ CEC_BASE=os.environ.get('CEC_BASE','https://vote.cec.gov.tw/2026-local/zh-TW/').
 if urlsplit(CEC_BASE).scheme!='https' or urlsplit(CEC_BASE).netloc!='vote.cec.gov.tw':
  raise ValueError('CEC_BASE must use the official HTTPS counting host')
 PREFLIGHT={'state':'pending'}
+UPSTREAM_LOCK=threading.Lock()
+UPSTREAM_UNTIL=0.0
+DIRECTORY={'state':'pending','town_links':0,'configured':0}
+TOWN_PAGES={}
 
 ROSTER=json.loads((ROOT/'roster.json').read_text())
 GROUP={}
@@ -106,6 +111,62 @@ class Tables(HTMLParser):
    if t=='tr' and self.row is not None:self.table.append(self.row);self.row=None
    if t=='table':self.tables.append(self.table)
   if t=='table' and self.depth:self.depth-=1
+def retry_delay(value):
+ try:return max(30,min(900,int(value)))
+ except (TypeError,ValueError):
+  try:return max(30,min(900,int((parsedate_to_datetime(value)-now()).total_seconds())))
+  except (TypeError,ValueError,OverflowError):return 90
+def upstream_delay():
+ with UPSTREAM_LOCK:return max(0,UPSTREAM_UNTIL-time.monotonic())
+def upstream_pause(seconds):
+ global UPSTREAM_UNTIL
+ with UPSTREAM_LOCK:UPSTREAM_UNTIL=max(UPSTREAM_UNTIL,time.monotonic()+seconds)
+class DirectoryLinks(HTMLParser):
+ def __init__(self):
+  super().__init__(convert_charrefs=True);self.links=[];self.link=None;self.scripts=[]
+ def handle_starttag(self,tag,attrs):
+  attrs=dict(attrs)
+  if tag=='a' and attrs.get('href'):self.link=[attrs['href'],attrs.get('title','')]
+  if tag=='script' and attrs.get('src'):self.scripts.append(attrs['src'])
+ def handle_data(self,data):
+  if self.link is not None:self.link[1]+=data
+ def handle_endtag(self,tag):
+  if tag=='a' and self.link is not None:self.links.append(tuple(self.link));self.link=None
+def official_page(href):
+ url=urljoin(CEC_BASE,href);parts=urlsplit(url);root=urlsplit(CEC_BASE)
+ if parts.scheme!='https' or parts.netloc!=root.netloc or parts.query or parts.fragment or not parts.path.startswith(root.path):return None
+ relative=parts.path[len(root.path):]
+ return relative if re.fullmatch(r'[A-Z][A-Z0-9]{0,4}/\d{17}\.html',relative) else None
+def town_directory(body):
+ # Only use explicit official result links, never guess prefixes.
+ parser=DirectoryLinks();parser.feed(body)
+ matches={};ambiguous=set();town_links=0
+ for href,label in parser.links:
+  label=norm(label)
+  if not re.search(r'鄉[（(]?鎮[、，,）)]?市[）)]?長|鄉長|鎮長|區長|市長',label):continue
+  page=official_page(href)
+  if not page or page.startswith(('TC/','SC/','T1/','T2/','T3/')):continue
+  code=page.split('/')[1][:5]
+  # Require the exact township code from the official geographical list.
+  for key,g in MAYOR_TOWNS.items():
+   r=g[0]
+   if r['parentDistrict']!='mayor:'+code:continue
+   if norm(r['townOriginal']) not in label:continue
+   if not re.search(r'鄉長|鎮長|區長|鄉[（(]?鎮[、，,）)]?市[）)]?長|市長',label):continue
+   town_key=r['mapId']
+   if town_key not in GROUP or GROUP[town_key][0]['category']!='town':continue
+   # County + town code must match the documented page addressing, not the label alone.
+   if page.split('/')[1][7:10]!=key.rsplit(':',1)[-1]:continue
+   town_links+=1
+   if town_key in matches and matches[town_key]!=page:ambiguous.add(town_key)
+   matches[town_key]=page
+ for key in ambiguous:matches.pop(key,None)
+ return matches,{'town_links':town_links,'ambiguous':len(ambiguous),'official_links':sum(bool(official_page(a)) for a,_ in parser.links),'scripts':len(parser.scripts)}
+def inspect_directory(body):
+ pages,diag=town_directory(body)
+ TOWN_PAGES.update(pages)
+ DIRECTORY.update(state='reachable',checked_at=now().isoformat(),configured=len(TOWN_PAGES),**diag)
+ print('CEC directory',json.dumps(DIRECTORY,ensure_ascii=False),flush=True)
 def cec_parse(body,group):
  p=Tables();p.feed(body);txt=re.sub(r'\s+',' ',' '.join(p.all))
  # The result page title precedes its candidate table. Reject a different region or election.
@@ -119,11 +180,14 @@ def cec_parse(body,group):
   if '候選人得票數' in title and cat=='mayor' and not any(x in title for x in ('市長選舉','县長選舉')):raise ValueError('计票页面类别不符')
   if '候選人得票數' in title and cat=='council' and '議員選舉' not in title:raise ValueError('计票页面类别不符')
   if cat=='mayor' and '候選人在' in title:raise ValueError('县市长总票页面误返回乡镇数据')
+  if cat=='town':
+   raw=norm(re.sub(r'<[^>]*>','',title_match.group(1)))
+   if not city or city not in title or norm(group[0].get('townOriginal','')) not in raw or not re.search(r'鄉長選舉|鎮長選舉|區長選舉|市長選舉|鄉鎮市長選舉',raw) or '候選人得票數' not in raw or '候選人在' in raw:raise ValueError('乡镇市区长计票页面地区/类别不符')
   if cat=='mayor-town':
    raw=norm(re.sub(r'<[^>]*>','',title_match.group(1)))
    expected_town=norm(group[0]['townOriginal'])
    if not city or city not in title or not any(x in title for x in ('市長選舉','县長選舉')) or '候選人' not in raw or expected_town not in raw:raise ValueError('县市长乡镇计票页面地区/类别不符')
- elif group[0].get('category')=='mayor-town':raise ValueError('乡镇计票页面缺少标题')
+ elif group[0].get('category') in ('mayor-town','town'):raise ValueError('乡镇计票页面缺少标题')
 
  mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
  if not mt:raise ValueError('没有来源更新时间')
@@ -151,6 +215,7 @@ def cec_parse(body,group):
  if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
  return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()},'marks':marks if sent==total else {},'marks_available':mark_column and sent==total}
 def fetch(url):
+ if urlsplit(url).netloc=='vote.cec.gov.tw' and upstream_delay()>0:raise urllib.error.URLError('upstream cooldown')
  req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
  with urllib.request.urlopen(req,timeout=10) as r:
   if urlsplit(url).netloc=='vote.cec.gov.tw' and urlsplit(r.geturl()).netloc!='vote.cec.gov.tw':raise ValueError('官方页面重定向至非官方域名')
@@ -183,6 +248,10 @@ def select_batch(category,items,limit):
  return batch
 def collect_category(category):
  items=list(MAYOR_TOWNS.items()) if category=='mayor-town' else [(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
+ if category=='town':
+  # Directory discovered paths are used only with strict local title and roster validation.
+  by_map={g[0]['mapId']:g[0] for g in MAYOR_TOWNS.values()}
+  items=[(k,[{**r,'page':path,'townOriginal':by_map[k]['townOriginal'],'cecCityOriginal':by_map[k]['cecCityOriginal']} for r in GROUP[k]]) for k,path in TOWN_PAGES.copy().items() if k in GROUP and k in by_map]
  if not items:return 0
  def one(item):
   district,g=item
@@ -190,7 +259,9 @@ def collect_category(category):
    data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g)
    outcome=save('cec',district,data)
    return 'stale' if outcome=='stale' else 'ok'
-  except urllib.error.HTTPError as e:return 'http_'+str(e.code)
+  except urllib.error.HTTPError as e:
+   if e.code in (429,503):upstream_pause(retry_delay(e.headers.get('Retry-After') if e.headers else None))
+   return 'http_'+str(e.code)
   except (TimeoutError,urllib.error.URLError):return 'network'
   except ValueError as e:
    return 'invalid:'+str(e)[:90]
@@ -198,7 +269,7 @@ def collect_category(category):
    print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
    return 'error'
  # Small rotating probes until a valid result arrives. Then bounded batches.
- limit=(18 if category=='mayor-town' else 22 if category=='mayor' else 36) if category in READY else 6
+ limit=(18 if category=='mayor-town' else 18 if category=='town' else 22 if category=='mayor' else 36) if category in READY else (22 if category=='mayor' else 18 if category=='council' else 6)
  # Preserve rotating fairness; prioritize unfinished races after the first validated cycle.
  if category in READY:
   with connect() as db:
@@ -210,7 +281,7 @@ def collect_category(category):
    batch=select_batch(category+':active',active,limit-n)+select_batch(category+':done',done,n)
   else:batch=select_batch(category,items,limit)
  else:batch=select_batch(category,items,limit)
- with ThreadPoolExecutor(max_workers=1 if category=='mayor-town' else 3) as ex: outcomes=list(ex.map(one,batch))
+ with ThreadPoolExecutor(max_workers=1 if category in ('mayor-town','town') else 3) as ex: outcomes=list(ex.map(one,batch))
  count=outcomes.count('ok')
  if count:READY.add(category)
  observed=now().isoformat()
@@ -228,6 +299,7 @@ def preflight():
  while now()<START:
   try:
    body=fetch(CEC_BASE)
+   inspect_directory(body)
    PREFLIGHT.update(state='reachable',checked_at=now().isoformat(),message='计票入口可访问；正式票数尚未验证')
   except Exception as e:
    PREFLIGHT.update(state='unavailable',checked_at=now().isoformat(),message=type(e).__name__+': '+str(e)[:100])
@@ -240,9 +312,15 @@ def poll_category(category):
  while now()<start:time.sleep(min(15,max(1,(start-now()).total_seconds())))
  failures=0
  while now()<END:
+  if upstream_delay()>0:
+   time.sleep(min(30,max(1,upstream_delay())));continue
+  if category=='town' and not TOWN_PAGES:
+   try:inspect_directory(fetch(CEC_BASE))
+   except Exception as e:print('CEC directory unavailable',type(e).__name__,str(e)[:100],flush=True)
+   if not TOWN_PAGES:time.sleep(300);continue
   try:
    # Give official county/council collectors priority if upstream is rate-limiting.
-   if category=='mayor-town' and any(k in COLLECTION.get(c,{}).get('outcomes',{}) for c in ('mayor','council') for k in ('http_429','http_503')):
+   if category in ('mayor-town','town') and any(k in COLLECTION.get(c,{}).get('outcomes',{}) for c in ('mayor','council') for k in ('http_429','http_503')):
     time.sleep(120);continue
    count=collect_category(category);diagnostic=COLLECTION.get(category,{})
    failures=0 if count else failures+1
@@ -255,9 +333,13 @@ def poll_category(category):
   diag=COLLECTION.get(category,{})
   if diag.get('districts',0)>0 and diag.get('complete')==diag['districts']:delay=300
   elif now()>=datetime.datetime(2026,11,29,12,tzinfo=TZ):delay=300
-  elif failures:delay=min(300,30*2**min(3,failures-1))
+  elif failures:
+   # A valid HTTP response with no ballots yet is normal during first returns.
+   errors=diag.get('outcomes',{})
+   waiting=bool(errors) and all(k.startswith('invalid:') for k in errors)
+   delay=(30 if category in ('mayor','council') else 60) if waiting else min(300,30*2**min(3,failures-1))
   else:delay=60 if category=='mayor-town' else 45 if category=='mayor' else 20
-  if category=='mayor-town':delay=max(delay,60)
+  if category in ('mayor-town','town'):delay=max(delay,60)
   # Respect overload signals and never hammer an unavailable upstream.
   if any(k in diag.get('outcomes',{}) for k in ('http_429','http_503','http_403')):delay=max(delay,90)
   time.sleep(delay)
@@ -275,8 +357,11 @@ def latest_uncached():
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
  result['cec']['preflight']=dict(PREFLIGHT)
  result['cec']['collector_failures']=dict(POLL_ERRORS)
+ result['cec']['directory']=dict(DIRECTORY)
+ result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
  result['cec']['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':COLLECTION.get('mayor-town',{}).get('covered',0)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
+ result['cec']['coverage']['town']['configured']=len(TOWN_PAGES)
  return {'server_time':now().isoformat(),'sources':result}
 def latest():
  with CACHE_LOCK:
@@ -338,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
- for category in ('mayor','council','mayor-town'):
+ for category in ('mayor','council','mayor-town','town'):
   th=threading.Thread(target=poll_category,args=(category,),daemon=True)
   THREADS[category]=th;th.start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

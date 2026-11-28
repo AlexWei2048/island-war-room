@@ -28,16 +28,16 @@ class CollectorTests(unittest.TestCase):
    return 'body'
   s.CURSORS.clear();s.READY.clear()
   with patch.object(s,'GROUP',g),patch.object(s,'fetch',side_effect=fake),patch.object(s,'cec_parse',return_value={}),patch.object(s,'save'):
-   self.assertEqual(s.collect_category('mayor'),5)
+   self.assertEqual(s.collect_category('mayor'),11)
    self.assertIn('mayor',s.READY)
  def test_all_fail_rotate(self):
   g={str(i):[{'category':'council','page':str(i)}] for i in range(20)}
   s.CURSORS.clear();s.READY.clear()
   with patch.object(s,'GROUP',g),patch.object(s,'fetch',side_effect=ValueError('not open')):
    self.assertEqual(s.collect_category('council'),0)
-   self.assertEqual(s.CURSORS['council'],6)
+   self.assertEqual(s.CURSORS['council'],18)
    self.assertEqual(s.collect_category('council'),0)
-   self.assertEqual(s.CURSORS['council'],12)
+   self.assertEqual(s.CURSORS['council'],16)
  def test_mark_only_after_complete(self):
   g=[{'number':1,'name':'甲','id':'a'}]
   page='<p>資料更新時間：11/28 16:05:00</p><p>已送/應送: 1/4</p><table><tr><th>註記</th><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>◎</td><td>1</td><td>甲</td><td>100</td></tr></table>'
@@ -99,4 +99,24 @@ class CollectorTests(unittest.TestCase):
   result=s.latest()
   self.assertEqual(json.loads(s.LATEST_CACHE['json']),result)
   self.assertEqual(gzip.decompress(s.LATEST_CACHE['gzip']),s.LATEST_CACHE['json'])
+ def test_directory_only_official_explicit_links(self):
+  g=s.MAYOR_TOWNS['mayor-town:63000:010'][0];key=g['mapId']
+  with patch.object(s,'GROUP',{key:[{'category':'town'}]}):
+   page='ZZ/63000000100000000.html'
+   # Synthetic prefix is only a test fixture; never used as a production endpoint.
+   valid='<a href="'+page+'">臺北市 松山區 區長選舉</a>'
+   found,diag=s.town_directory(valid)
+   self.assertEqual(found,{key:page})
+   for bad in ('<a href="https://example.org/'+page+'">松山區 區長選舉</a>',valid.replace('松山區','信義區'),valid.replace('ZZ/','TC/')):
+    self.assertEqual(s.town_directory(bad)[0],{})
+ def test_retry_delay(self):
+  self.assertEqual(s.retry_delay('120'),120)
+  self.assertEqual(s.retry_delay('99999'),900)
+  self.assertEqual(s.retry_delay(None),90)
+ def test_town_title_requires_exact_region(self):
+  g=[{'number':1,'name':'甲','id':'a','category':'town','cityDisplay':'屏东县','townOriginal':'屏東市'}]
+  page='<b>屏東縣 屏東市 市長選舉 候選人得票數</b><p>資料更新時間: 11/28 16:05:00</p><p>已送/應送: 1/4</p><table><tr><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>1</td><td>甲</td><td>100</td></tr></table>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(page,g)['rows'],{'a':100})
+   with self.assertRaises(ValueError):s.cec_parse(page.replace('屏東市','潮州鎮'),g)
 if __name__=='__main__':unittest.main()
