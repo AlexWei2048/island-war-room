@@ -196,6 +196,15 @@ def inspect_directory(body):
  TOWN_PAGES.update(pages)
  DIRECTORY.update(state='reachable',checked_at=now().isoformat(),configured=len(TOWN_PAGES),**diag)
  print('CEC directory',json.dumps(DIRECTORY,ensure_ascii=False),flush=True)
+def cec_name_match(row,observed):
+ raw=candidate_name_token(row.get('nameOriginal',row['name']))
+ token=candidate_name_token(observed)
+ if token==raw:return True
+ # 2026 Changhua district 8, no. 9: the official bulletin and official
+ # live count use different spellings. Keep the bulletin roster and ID.
+ # https://eebulletin.cec.gov.tw/115/09彰化縣/02縣議員/彰化縣第08選舉區.pdf
+ return (row.get('districtId')=='council:10007:08' and row.get('number')==9
+         and raw=='洪建興' and token=='洪健興')
 def cec_parse(body,group):
  p=Tables();p.feed(body);txt=re.sub(r'\s+',' ',' '.join(p.all))
  # The result page title precedes its candidate table. Reject a different region or election.
@@ -237,7 +246,7 @@ def cec_parse(body,group):
     try:no=number(tr[ix[0]])
     except ValueError:continue
     r=expected.get(no)
-    if not r or candidate_name_token(tr[ix[1]])!=candidate_name_token(r.get('nameOriginal',r['name'])) or no in found:raise ValueError('候选人号次/姓名不符')
+    if not r or not cec_name_match(r,tr[ix[1]]) or no in found:raise ValueError('候选人号次/姓名不符')
     found[no]=number(tr[ix[2]])
     if mi is not None and norm(tr[mi]):marks[expected[no]['id']]=norm(tr[mi])
    break
@@ -308,7 +317,6 @@ def collect_category(category):
     page=TOWN_WORKING.get(district) or options[TOWN_PATH_TRIES.get(district,0)%len(options)]
     TOWN_PATH_TRIES[district]=TOWN_PATH_TRIES.get(district,0)+1
    body=fetch(SOURCES['cec']['url']+page)
-   if category=='town' and '資料更新時間' in body and '候選人得票數' in body:TOWN_WORKING[district]=page
    data=cec_parse(body,g)
    if category=='town':TOWN_WORKING[district]=page
    outcome=save('cec',district,data)
@@ -330,8 +338,21 @@ def collect_category(category):
   with connect() as db:
    recent=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY district) a ON s.rowid=a.id").fetchall()
   complete={d for d,p in recent if (lambda x:x['sent']==x['total'])(json.loads(p))}
-  active=[x for x in items if x[0] not in complete];done=[x for x in items if x[0] in complete]
-  if active and done:
+  covered={d for d,_ in recent}
+  missing=[x for x in items if x[0] not in covered]
+  active=[x for x in items if x[0] in covered and x[0] not in complete]
+  done=[x for x in items if x[0] in complete]
+  # Prefer missing districts without starving unfinished or completed ones,
+  # preserving the original bounded request budget and rotating fairness.
+  if missing and (active or done):
+   m=min(len(missing),max(1,limit//3))
+   n=min(len(done),max(1,limit//6),limit-m) if done else 0
+   a=min(len(active),limit-m-n)
+   remaining=limit-m-n-a
+   extra=min(len(missing)-m,remaining);m+=extra;remaining-=extra
+   n+=min(len(done)-n,remaining)
+   batch=select_batch(category+':missing',missing,m)+select_batch(category+':active',active,a)+select_batch(category+':done',done,n)
+  elif active and done:
    n=min(len(done),max(1,limit//6))
    batch=select_batch(category+':active',active,limit-n)+select_batch(category+':done',done,n)
   else:batch=select_batch(category,items,limit)
