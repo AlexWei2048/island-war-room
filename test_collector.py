@@ -23,9 +23,11 @@ class CollectorTests(unittest.TestCase):
   self.assertIn("typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS",html)
  def test_party_winner_navigation_wired(self):
   html=(s.ROOT/'index.html').read_text()
-  for id in ('partyWinnersPanel','partyWinnersTitle','partyWinnersLeading','partyWinnersOfficial','partyWinnersClose','partyWinnersList'):
+  for id in ('partyWinnersPanel','partyWinnersTitle','partyWinnersAll','partyWinnersLeading','partyWinnersOfficial','partyWinnersLost','partyWinnersPending','partyWinnersClose','partyWinnersList'):
    self.assertEqual(html.count('id="'+id+'"'),1)
   self.assertIn('function collectPartyWinners(',html)
+  self.assertIn("partyWinnersBasis='all'",html)
+  self.assertIn('officialIds.size===expected',html)
   self.assertIn('const ids=partyLeadingIds(g,s);',html)
   self.assertIn('data-party-winner-district',html)
   self.assertIn("aria-controls=\"partyWinnersPanel\"",html)
