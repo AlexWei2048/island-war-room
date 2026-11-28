@@ -1,0 +1,178 @@
+"""Island War Room: source-specific, fail-closed election count collector."""
+import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib
+from html.parser import HTMLParser
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import urlsplit,parse_qs
+from concurrent.futures import ThreadPoolExecutor
+ROOT=Path(__file__).resolve().parent
+TZ=datetime.timezone(datetime.timedelta(hours=8))
+START=datetime.datetime(2026,11,28,16,tzinfo=TZ)
+ROSTER=json.loads((ROOT/'roster.json').read_text())
+GROUP={}
+for r in ROSTER: GROUP.setdefault(r['districtId'],[]).append(r)
+MAYORS={k:v for k,v in GROUP.items() if v[0]['category']=='mayor'}
+SOURCES={
+'cec':{'name':'中选会','url':'https://vote.cec.gov.tw/zh-TW/','kind':'官方计票','interval':60},
+'pts':{'name':'公视（中选会资料）','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'官方数据转引','interval':60},
+'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
+'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
+'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
+'ftv':{'name':'民视新闻','url':'https://topic.ftvnews.com.tw/2026election/index2/','kind':'媒体'},
+'tvbs':{'name':'TVBS','url':'https://news.tvbs.com.tw/','kind':'媒体'},
+'setn':{'name':'三立新闻','url':'https://www.setn.com/','kind':'媒体'},
+'ebc':{'name':'东森新闻','url':'https://news.ebc.net.tw/','kind':'媒体'},
+'cti':{'name':'中天新闻','url':'https://ctinews.com/','kind':'媒体'},
+'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
+'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
+'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'}}
+STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
+DB=Path(os.environ.get('DB_PATH','/data/warroom.sqlite'));DB.parent.mkdir(parents=True,exist_ok=True)
+LOCK=threading.RLock()
+def connect(): return sqlite3.connect(DB,timeout=20)
+with connect() as db:
+ db.execute('PRAGMA journal_mode=WAL')
+ db.execute('CREATE TABLE IF NOT EXISTS snapshots(source TEXT,district TEXT,stamp TEXT,observed TEXT,digest TEXT,payload TEXT,PRIMARY KEY(source,district,stamp,digest))')
+ db.execute('CREATE INDEX IF NOT EXISTS history ON snapshots(source,district,stamp)')
+def now():return datetime.datetime.now(TZ)
+def norm(s):return ''.join(unicodedata.normalize('NFKC',str(s)).replace('臺','台').split())
+def number(x):
+ if type(x)==int and x>=0:return x
+ if isinstance(x,str) and re.fullmatch(r'\d+|\d{1,3}(?:,\d{3})+',x.strip()):return int(x.replace(',',''))
+ raise ValueError('无效数字')
+def stamp(s):
+ if not s:raise ValueError('缺失来源时间')
+ s=str(s).strip()
+ if re.fullmatch(r'\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}',s):s='2026/'+s
+ try:dt=datetime.datetime.fromisoformat(s.replace('Z','+00:00'))
+ except ValueError:dt=datetime.datetime.strptime(s,'%Y/%m/%d %H:%M:%S')
+ if dt.tzinfo is None:dt=dt.replace(tzinfo=TZ)
+ dt=dt.astimezone(TZ)
+ if dt<START or dt>now()+datetime.timedelta(minutes=2) or dt.date()>datetime.date(2026,11,29):raise ValueError('非本次正式开票时间')
+ return dt.isoformat()
+class Tables(HTMLParser):
+ def __init__(self):
+  super().__init__(convert_charrefs=True);self.tables=[];self.depth=0;self.table=[];self.row=None;self.cell=None;self.all=[]
+ def handle_starttag(self,t,a):
+  if t=='table':
+   self.depth+=1
+   if self.depth==1:self.table=[]
+  if self.depth!=1:return
+  if t=='tr':self.row=[]
+  if t in ('td','th') and self.row is not None:self.cell=[]
+ def handle_data(self,x):
+  self.all.append(x)
+  if self.depth==1 and self.cell is not None:self.cell.append(x)
+ def handle_endtag(self,t):
+  if self.depth==1:
+   if t in ('td','th') and self.cell is not None:self.row.append(''.join(self.cell).strip());self.cell=None
+   if t=='tr' and self.row is not None:self.table.append(self.row);self.row=None
+   if t=='table':self.tables.append(self.table)
+  if t=='table' and self.depth:self.depth-=1
+def cec_parse(body,group):
+ p=Tables();p.feed(body);txt=' '.join(p.all)
+ mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
+ if not mt:raise ValueError('没有来源更新时间')
+ dt=stamp(mt.group(1))
+ m=re.search(r'已送[^0-9]{0,30}(\d+)\s*/\s*(\d+)',txt)
+ if not m:raise ValueError('没有开票所进度')
+ sent,total=map(int,m.groups())
+ if not 0<sent<=total:raise ValueError('尚未有已回报投开票所')
+ expected={r['number']:r for r in group};found={}
+ for tab in p.tables:
+  for i,h in enumerate(tab):
+   h=list(map(norm,h))
+   if not all(k in h for k in ('號次','姓名','得票數')):continue
+   ix=[h.index(k) for k in ('號次','姓名','得票數')]
+   for tr in tab[i+1:]:
+    if len(tr)!=len(h):continue
+    try:no=number(tr[ix[0]])
+    except ValueError:continue
+    r=expected.get(no)
+    if not r or norm(tr[ix[1]])!=norm(r['name']) or no in found:raise ValueError('候选人号次/姓名不符')
+    found[no]=number(tr[ix[2]])
+   break
+ if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
+ return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
+def pts_parse(body):
+ d=json.loads(body);dt=stamp(d.get('record_time'));out={}
+ for county in d.get('counties',[]):
+  key='mayor:'+str(county.get('county',''));group=MAYORS.get(key)
+  if not group:continue
+  try:
+   sent,total=number(county['tbox_rcv']),number(county['tbox_tot'])
+   if not 0<sent<=total:continue
+   expected={r['number']:r for r in group};found={}
+   for c in county['candidates']:
+    n=number(c['cand_no'])
+    if n not in expected or n in found:raise ValueError('号次不符')
+    if c.get('cand_name') and norm(c['cand_name'])!=norm(expected[n]['name']):raise ValueError('姓名不符')
+    found[n]=number(c['tks'])
+   if set(found)!=set(expected):continue
+   out[key]={'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
+  except (KeyError,ValueError,TypeError):continue
+ if not out:raise ValueError('没有通过校验的正式票数')
+ return out
+def fetch(url):
+ req=urllib.request.Request(url,headers={'User-Agent':'IslandWarRoom/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
+ with urllib.request.urlopen(req,timeout=10) as r:
+  b=r.read(4_000_001)
+  if len(b)>4_000_000:raise ValueError('响应过大')
+  return b.decode(r.headers.get_content_charset() or 'utf-8')
+def save(source,district,p):
+ digest=hashlib.sha256(json.dumps({k:p[k] for k in ('sent','total','rows')},sort_keys=True).encode()).hexdigest()
+ with LOCK,connect() as db:
+  prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
+  if prev and (prev[0]>p['as_of'] or prev[1]==digest):return
+  db.execute('INSERT OR IGNORE INTO snapshots VALUES(?,?,?,?,?,?)',(source,district,p['as_of'],now().isoformat(),digest,json.dumps(p,ensure_ascii=False)))
+def collect_cec():
+ def one(item):
+  district,g=item
+  try:
+   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g);save('cec',district,data);return True
+  except Exception:return False
+ # One initial probe prevents hammering an unopened/blocked site.
+ first=next(iter(MAYORS.items()))
+ if not one(first):return 0
+ with ThreadPoolExecutor(max_workers=3) as ex:return 1+sum(ex.map(one,[x for x in MAYORS.items() if x[0]!=first[0]]))
+def poll(source):
+ while True:
+  if now()<START:
+   time.sleep(min(30,max(1,(START-now()).total_seconds())));continue
+  if now()>datetime.datetime(2026,11,29,12,tzinfo=TZ):
+   STATE[source]={'state':'finished','message':'采集时段结束，保留历史数据'};return
+  try:
+   if source=='cec':count=collect_cec()
+   else:
+    items=pts_parse(fetch(SOURCES[source]['url']))
+    for key,p in items.items():save(source,key,p)
+    count=len(items)
+   STATE[source]={'state':'ok' if count else 'waiting','message':f'{count} 个县市通过校验' if count else '未取得通过校验的正式票数','checked_at':now().isoformat()}
+  except urllib.error.HTTPError as e:STATE[source]={'state':'error','message':f'上游 HTTP {e.code}；保留最后有效数据','checked_at':now().isoformat()}
+  except Exception as e:STATE[source]={'state':'waiting','message':str(e)[:150]+'；保留最后有效数据','checked_at':now().isoformat()}
+  time.sleep(SOURCES[source]['interval'] if STATE[source]['state']=='ok' else 90)
+def latest():
+ with connect() as db:
+  items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
+ result={s:{**x,**STATE[s],'data':{}} for s,x in SOURCES.items()}
+ for s,d,p in items:result[s]['data'][d]=json.loads(p)
+ return {'server_time':now().isoformat(),'sources':result}
+class Handler(BaseHTTPRequestHandler):
+ def reply(self,obj,typ='application/json; charset=utf-8',status=200):
+  b=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
+  self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(b)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(b)
+ def do_GET(self):
+  u=urlsplit(self.path);q=parse_qs(u.query)
+  if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER)})
+  if u.path=='/api/latest':return self.reply(latest())
+  if u.path=='/api/roster':return self.reply(ROSTER)
+  if u.path=='/api/history':
+   s=q.get('source',[''])[0];d=q.get('district',[''])[0]
+   if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)
+   with connect() as db: rows=db.execute('SELECT payload FROM snapshots WHERE source=? AND district=? ORDER BY stamp,rowid',(s,d)).fetchall()
+   return self.reply([json.loads(r[0]) for r in rows])
+  if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
+  return self.reply({'error':'not found'},status=404)
+if __name__=='__main__':
+ for s in ('cec','pts'):threading.Thread(target=poll,args=(s,),daemon=True).start()
+ ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
