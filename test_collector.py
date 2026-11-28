@@ -354,4 +354,15 @@ class CollectorTests(unittest.TestCase):
    self.assertFalse(bad)
    district['candidates'].pop()
    self.assertFalse(s.pts_council_parse(doc)[0])
+ def test_udn_council_verified_roster(self):
+  key='council:63000:01';g=s.GROUP[key]
+  area={'code':'tpc01','station':{'active':1,'total':2},'candidates':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]}
+  doc={'city':'台北市','area_list':[area]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,bad=s.udn_council_parse(doc,'tpc','2026-11-28T16:05:00+08:00')
+   self.assertEqual(rows[key]['rows'],{r['id']:100 for r in g})
+   self.assertFalse(bad)
+   self.assertEqual(rows[key]['sent'],1)
+   area['candidates'].pop()
+   self.assertFalse(s.udn_council_parse(doc,'tpc','2026-11-28T16:05:00+08:00')[0])
 if __name__=='__main__':unittest.main()
