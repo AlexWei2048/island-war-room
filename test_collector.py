@@ -231,4 +231,19 @@ class CollectorTests(unittest.TestCase):
    self.assertIsNone(rows[key]['total'])
    doc['area_list'][0]['desc']='错误地名'
    self.assertFalse(s.udn_town_parse(doc,'tpc','2026-11-28T16:05:00+08:00'))
+ def test_udn_city_detail_and_same_source(self):
+  g=s.MAYORS['mayor:63000']
+  race={'city':'台北市','station':{'active':1,'total':2},'candidate':[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'list':[{'source':'CEC','votes':100},{'source':'UDN','votes':200}]} for r in g]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   t='2026-11-28T16:05:00+08:00'
+   rows,_=s.udn_city_parse(race,'tpc',t)
+   self.assertEqual(set(rows['mayor:63000']['rows'].values()),{200})
+   self.assertIsNone(rows['mayor:63000']['sent'])
+   race['candidate'][0]['list'].pop()
+   rows,_=s.udn_city_parse({'tpc':race},'tpc',t)
+   self.assertEqual(set(rows['mayor:63000']['rows'].values()),{100})
+   self.assertEqual(rows['mayor:63000']['provenance'],'cec_republished')
+   race['candidate'].pop()
+   self.assertFalse(s.udn_city_parse(race,'tpc',t)[0])
+   with self.assertRaises(ValueError):s.udn_city_parse({'ntpc':race},'tpc',t)
 if __name__=='__main__':unittest.main()
