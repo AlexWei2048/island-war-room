@@ -356,6 +356,18 @@ class CollectorTests(unittest.TestCase):
   with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
    self.assertEqual(s.cec_parse(body,g)['rows'],{'a':100})
    with self.assertRaises(ValueError):s.cec_parse(body.replace('茹君','茹軍'),g)
+ def test_cec_changhua_verified_name_difference(self):
+  group=s.GROUP['council:10007:08']
+  row=next(r for r in group if r['number']==9)
+  self.assertEqual(row.get('nameOriginal',row['name']),'洪建興')
+  self.assertTrue(s.cec_name_match(row,'洪健興'))
+  self.assertFalse(s.cec_name_match({**row,'districtId':'council:10007:07'},'洪健興'))
+  self.assertFalse(s.cec_name_match({**row,'number':8},'洪健興'))
+  self.assertFalse(s.cec_name_match(row,'洪建新'))
+  body='<table><tr><th>號次</th><th>姓名</th><th>得票數</th></tr>'+''.join(f"<tr><td>{r['number']}</td><td>{'洪健興' if r['number']==9 else r.get('nameOriginal',r['name'])}</td><td>100</td></tr>" for r in group)+'</table>已送投票所數/總投票所數: 1/109 資料更新時間: 11/28 16:05'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(len(s.cec_parse(body,group)['rows']),len(group))
+   with self.assertRaises(ValueError):s.cec_parse(body.replace('洪健興','洪建新'),group)
  def test_cti_live_state_complete_roster(self):
   g=s.MAYORS['mayor:63000']
   race={'raceId':'mayor-63000','county':{'code':'63000','name':'臺北市'},'reported':True,'progress':{'counted':100*len(g)},'candidates':[{'no':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]}
