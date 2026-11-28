@@ -59,6 +59,7 @@ DIRECTORY.update(historical_format_probes=len(TOWN_PROBE_PAGES))
 print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 SOURCES={
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
+'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
 'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
@@ -360,6 +361,35 @@ def poll_category(category):
  if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留最后有效数据'}
 MEDIA_DIAG={}
 MEDIA_CONFIG=Path(os.environ.get('MEDIA_CONFIG_PATH',str(DB.parent/'media-feeds.json')))
+def poll_kaivote():
+ etag=None
+ while now()<END:
+  try:
+   req=urllib.request.Request(SOURCES['kaivote']['url'],headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json',**({'If-None-Match':etag} if etag else {})})
+   with urllib.request.urlopen(req,timeout=12) as res:
+    if urlsplit(res.geturl()).hostname not in ('kaivote.com','www.kaivote.com'):raise ValueError('非开票网域名')
+    raw=res.read(12_000_001)
+    if len(raw)>12_000_000:raise ValueError('响应过大')
+    doc=json.loads(raw)
+    def shape(x,depth=0):
+     if depth>=7:return type(x).__name__
+     if isinstance(x,dict):return {str(k):shape(v,depth+1) for k,v in list(x.items())[:3]}
+     if isinstance(x,list):return [shape(x[0],depth+1)] if x else []
+     return x if isinstance(x,(int,float,bool)) or x is None else str(x)[:100]
+    diag={'checked_at':now().isoformat(),'state':'schema_pending','bytes':len(raw),'keys':list(doc) if isinstance(doc,dict) else [],'sample':shape(doc)}
+    MEDIA_DIAG['kaivote']=diag
+    print('KAIVOTE schema',json.dumps(diag,ensure_ascii=False)[:12000],flush=True)
+    STATE['kaivote']={'state':'waiting','message':'公开API可访问，字段及本届有效票数待验证','checked_at':diag['checked_at']}
+    etag=res.headers.get('ETag')
+  except urllib.error.HTTPError as e:
+   if e.code!=304:
+    MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','http':e.code}
+    print('KAIVOTE HTTP',e.code,flush=True)
+    if e.code in (429,503):time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
+  except Exception as e:
+   MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','error':type(e).__name__,'message':str(e)[:100]}
+   print('KAIVOTE error',type(e).__name__,str(e)[:100],flush=True)
+  time.sleep(30 if now()>=START else 60)
 def poll_media(sid):
  # Separate per-source worker: a failed media connection never blocks CEC.
  next_probe=0;failures=0
@@ -487,6 +517,7 @@ class Handler(BaseHTTPRequestHandler):
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
+ th=threading.Thread(target=poll_kaivote,daemon=True);THREADS['kaivote']=th;th.start()
  for sid in media.HOSTS:
   th=threading.Thread(target=poll_media,args=(sid,),daemon=True)
   THREADS['media:'+sid]=th;th.start()
