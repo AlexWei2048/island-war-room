@@ -681,12 +681,12 @@ def candidate_name_token(name):
  # Only typographic equivalents; do not equate different given-name characters.
  value=norm(name).translate(str.maketrans({'黃':'黄','啓':'啟','豊':'豐','’':"'",'ʼ':"'",'‘':"'",'＇':"'"}))
  return re.sub(r'[·・‧•･．.]','',value)
-def media_mayor_rows(group,cands,no_key,name_key,vote_key,allow_zero=False):
+def media_mayor_rows(group,cands,no_key,name_key,vote_key,allow_zero=False,name_match=None):
  expected={r['number']:r for r in group};votes={}
  if not isinstance(cands,list):raise ValueError('候选人集合无效')
  for c in cands:
   no=number(c[no_key]);r=expected.get(no)
-  if not r or r['id'] in votes or candidate_name_token(c[name_key])!=candidate_name_token(r.get('nameOriginal',r['name'])):raise ValueError('候选人号次/姓名不符')
+  if not r or r['id'] in votes or not (name_match(group,r,c[name_key]) if name_match else candidate_name_token(c[name_key])==candidate_name_token(r.get('nameOriginal',r['name']))):raise ValueError('候选人号次/姓名不符')
   value=c.get(vote_key)
   if value is None or value=='':continue
   votes[r['id']]=number(value)
@@ -914,6 +914,20 @@ def explicit_media_calls(group,cands,no_key,kind):
   else:declared=False
   if declared:out[expected[number(c[no_key])]]='◎'
  return out
+def udn_council_name_match(group,row,observed):
+ # UDN frequently omits the romanized portion of a registered dual name.
+ # Accept only an exact Han-name prefix, with a wholly Latin suffix in the
+ # registered name, unique among candidates in the same district.
+ raw=row.get('nameOriginal',row['name']);token=candidate_name_token(observed)
+ if token==candidate_name_token(raw):return True
+ def short_name(r):
+  full=candidate_name_token(r.get('nameOriginal',r['name']))
+  m=re.fullmatch(r"([\u3400-\u9fff\U00020000-\U000323af]+)([A-Za-z\u00c0-\u024f\u0300-\u036f'\-]+)",full)
+  return m.group(1) if m else full
+ # Explicit same-district spelling variant confirmed in live publisher data.
+ if row.get('number')==4 and raw=='戴瑋姗' and token=='戴瑋姍' and any(r.get('nameOriginal',r['name'])=='戴瑋姗' for r in group):
+  return True
+ return token==short_name(row) and sum(short_name(r)==token for r in group)==1
 UDN_COUNCIL_MISMATCH_LOGGED=set()
 def udn_council_parse(doc,code,observed):
  county=UDN_CODES[code];parent=MAYORS['mayor:'+county]
@@ -932,7 +946,7 @@ def udn_council_parse(doc,code,observed):
    if g[0]['category']!='council':raise ValueError('选举类别不符')
    sent,total=number(area['station']['active']),number(area['station']['total'])
    if not 0<sent<=total:raise ValueError('尚无有效回报')
-   votes=media_mayor_rows(g,area['candidates'],'number','name','votes')
+   votes=media_mayor_rows(g,area['candidates'],'number','name','votes',name_match=udn_council_name_match)
    out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'media_calls':explicit_media_calls(g,area['candidates'],'number','udn'),'provenance':'published_media','upstream':'UDN council detail','time_basis':'source' if raw_time else 'observed'}
   except (ValueError,KeyError,TypeError,AttributeError) as e:
    bad[str(e)]=bad.get(str(e),0)+1
@@ -951,7 +965,7 @@ def udn_batch_codes(codes,cursor,limit=8):
 def poll_udn():
  cursor=0;council_cursor=0;round_no=0;codes=list(UDN_CODES)
  while now()<END:
-  delay=60;n=0;town_n=0;sum_n=0;council_n=0;council_errors={};sum_errors={};bad={};detail_errors={};county_valid=[];rate_limited=False
+  delay=45;n=0;town_n=0;sum_n=0;council_n=0;council_errors={};sum_errors={};bad={};detail_errors={};county_valid=[];rate_limited=False
   # Summary endpoint is frequently leader-only. Failure must not block the
   # independently working township detail feed.
   try:
@@ -982,9 +996,9 @@ def poll_udn():
      detail_errors[reason]=detail_errors.get(reason,0)+1
      if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
       delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));rate_limited=True;break
-   # Verified public council endpoint, bounded to four counties per round.
+   # Verified public council endpoint, bounded to eleven counties per round; two rounds cover every county.
    if not rate_limited:
-    council_batch,_=udn_batch_codes(codes,council_cursor,4)
+    council_batch,_=udn_batch_codes(codes,council_cursor,11)
     for code in council_batch:
      council_cursor+=1
      try:
