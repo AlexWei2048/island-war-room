@@ -360,8 +360,8 @@ function renderDistrictMap(svg,list,s,council=false,small=false,rebuild=false){
    const eligible=!!groups[f.id],p=mk('path',{d:f.d,class:'local-region'+(eligible?'':' no-election'),'data-local':f.id,'data-eligible':eligible?'1':'0',tabindex:eligible?'0':'-1',role:eligible?'button':'img','aria-label':f.name,fill:localMapColor(f.id,s)});
    p.append(mk('title',{},f.name+(eligible?'':' · 无该类别选举')));shapes.append(p);
   }
-  svg.append(shapes);drawLocalLabelLayout(svg,list.filter(f=>groups[f.id]),box,'local',council,small);
-  if(council)svg.append(mk('g',{'data-seat-overlay':''}));
+  svg.append(shapes);const labelLayout=drawLocalLabelLayout(svg,list.filter(f=>groups[f.id]),box,'local',council,small);
+  if(council){const layer=mk('g',{'data-seat-overlay':'','data-seat-base':labelLayout.view.join(' ')});svg.insertBefore(layer,svg.querySelector('[data-map-labels]'))}
  }
  for(const p of svg.querySelectorAll('path[data-local]')){const m=mapMetric(groups[p.dataset.local]?[p.dataset.local]:[],s);p.setAttribute('fill',mapFill(m));const title=p.querySelector('title');if(title)title.textContent=(groups[p.dataset.local]?.[0]?.district||title.textContent.split(' · ')[0])+' · '+m.label;p.classList.toggle('selected',p.dataset.local===localFilter);p.setAttribute('aria-pressed',String(p.dataset.local===localFilter))}
  for(const p of svg.querySelectorAll('[data-local-label]'))p.classList.toggle('selected',p.dataset.localLabel===localFilter);
@@ -460,41 +460,70 @@ function renderLocalMap(s){
  localRenderKey=key;
 }
 function fitCouncilMap(svg){
- if(svg.querySelector('[data-map-labels]')&&mapViews.has(svg.id))return;
+ const layer=svg.querySelector('[data-seat-overlay]'),base=layer?.getAttribute('data-seat-base')?.split(' ').map(Number);
+ if(base?.length===4&&base.every(Number.isFinite)){setMapBase(svg,base);return}
  const box=localData.box,ww=Math.max(1,box[2]-box[0]),hh=Math.max(1,box[3]-box[1]),pad=Math.max(ww,hh)*.055;
  setMapBase(svg,[box[0]-pad,box[1]-pad,ww+2*pad,hh+2*pad]);
 }
-function seatBadgePosition(box,center,w,h,size,occupied){
- const [cx,cy]=center,choices=[];
- for(const dy of [1,-1,2,-2,3,-3,4,-4])for(const dx of [0,1,-1,2,-2,3,-3]){
-  const x=clamp(cx-w/2+dx*(w*.55+size),box[0],Math.max(box[0],box[2]-w)),y=clamp(cy+(dy>0?dy*size*.8:dy*size*.8-h),box[1],Math.max(box[1],box[3]-h));
-  const overlap=occupied.reduce((n,[ox,oy,ow,oh])=>n+Math.max(0,Math.min(x+w+size*.3,ox+ow)-Math.max(x-size*.3,ox))*Math.max(0,Math.min(y+h+size*.3,oy+oh)-Math.max(y-size*.3,oy)),0);
-  choices.push({x,y,cost:overlap*1000+Math.hypot(x+w/2-cx,y+h/2-cy)})
- }
- choices.sort((a,b)=>a.cost-b.cost);return [choices[0].x,choices[0].y]
+// Reserve external rails beyond the entire base map AND its number index.
+// Every card has a fixed slot, independent of the current tally and party.
+function seatRailLayout(base,entries,size){
+ const [l,t,w,h]=base,r=l+w,b=t+h,gap=size*.9;
+ const sorted=[...entries].sort((a,b)=>a.anchor[0]-b.anchor[0]||a.anchor[1]-b.anchor[1]||a.f.id.localeCompare(b.f.id));
+ const cut=sorted.length===1?0:Math.ceil(sorted.length/2),sides=[sorted.slice(0,cut),sorted.slice(cut)],cards=[];
+ let left=l,right=r,top=t,bottom=b;
+ sides.forEach((items,side)=>{
+  if(!items.length)return;
+  items.sort((a,b)=>a.anchor[1]-b.anchor[1]||a.anchor[0]-b.anchor[0]||a.f.id.localeCompare(b.f.id));
+  const width=Math.max(...items.map(a=>a.w)),height=items.reduce((n,a)=>n+a.h,0)+gap*(items.length-1);
+  const start=Math.min(t,t+(h-height)/2),end=Math.max(b,start+height);
+  let cursor=start;
+  const placements=items.map(a=>{const y=Math.max(cursor,Math.min(a.anchor[1]-a.h/2,end-a.h));cursor=y+a.h+gap;return {...a,y}});
+  // Shift back from the lower boundary, maintaining the reserved gap.
+  cursor=end;
+  for(let i=placements.length-1;i>=0;i--){const a=placements[i];a.y=Math.min(a.y,cursor-a.h);cursor=a.y-gap}
+  for(const a of placements){
+   const x=side?r+gap:l-gap-a.w;
+   cards.push({...a,x,side,edge:side?x:x+a.w,mid:a.y+a.h/2});
+   top=Math.min(top,a.y-gap);bottom=Math.max(bottom,a.y+a.h+gap);
+  }
+  if(side)right=r+width+gap*2;else left=l-width-gap*2;
+ });
+ return {cards,view:[left,top,right-left,bottom-top]}
 }
 function drawSeatOverlay(svg,list,small=false){
- const layer=svg.querySelector('[data-seat-overlay]');if(!layer)return;layer.replaceChildren();fitCouncilMap(svg);
- const box=localData.box,scale=Math.max(1,box[2]-box[0],box[3]-box[1]),size=scale*(small ? .055 : .038),pitch=size*1.15;
+ const layer=svg.querySelector('[data-seat-overlay]');if(!layer)return;layer.replaceChildren();
+ const base=layer.getAttribute('data-seat-base')?.split(' ').map(Number);
+ if(!base||base.length!==4||base.some(v=>!Number.isFinite(v))){fitCouncilMap(svg);return}
+ const box=localData.box,scale=Math.max(1,box[2]-box[0],box[3]-box[1]),size=scale*(small?.045:.028),pitch=size*1.15,padding=size*.3,header=size*.95;
  const mk=(tag,attrs={},text)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));if(text!==undefined)n.textContent=text;return n};
- const occupied=[];
- // Keep the full map visible before counts; use a compact on-map row of party badges
- // only for actual provisional seat allocations. No blank rail consuming map width.
- for(const f of list){
-  if(!groups[f.id])continue;
-  const slots=seatSlots(f.id);
+ const entries=list.filter(f=>groups[f.id]).map(f=>{
+  const slots=seatSlots(f.id),cols=Math.min(small?4:6,slots.length),rows=Math.ceil(slots.length/Math.max(1,cols));
+  const anchor=localLabelCandidates(f).find(p=>localLabelContains(f,...p));
+  return {f,slots,cols,rows,anchor,w:Math.max(2.5*size,cols*pitch+padding*2),h:header+rows*pitch+padding*2}
+ }).filter(a=>a.anchor&&a.slots.length);
+ if(!entries.some(a=>a.slots.some(Boolean))){setMapBase(svg,base);return}
+ const {cards,view}=seatRailLayout(base,entries,size);setMapBase(svg,view);
+ const leaders=mk('g',{'pointer-events':'none'}),badges=mk('g',{});
+ layer.append(leaders,badges);
+ for(const card of cards){
+  const {f,slots,cols,rows,anchor,edge,mid}=card;
   if(!slots.some(Boolean))continue;
-  const cols=Math.min(small?4:6,slots.length),rows=Math.ceil(slots.length/cols),w=cols*pitch,h=rows*pitch;
-  const [x,y]=seatBadgePosition(box,f.center,w,h,size,occupied);occupied.push([x-size*.3,y-size*.3,w+size*.6,h+size*.6]);
+  const x=card.x+padding,y=card.y+header+padding,w=cols*pitch,h=rows*pitch;
+  const label=String(f.number??f.name);
+  // Lines sit behind the dedicated label layer and cannot capture clicks.
+  const bend=card.side?base[0]+base[2]+size*.42:base[0]-size*.42;
+  leaders.append(mk('path',{d:'M'+anchor.join(',')+'L'+bend+','+mid+'L'+edge+','+mid,fill:'none',stroke:'#829b9b','stroke-width':size*.065,'stroke-linecap':'round','stroke-linejoin':'round',opacity:'.85'}));
   const g=mk('g',{'data-local':f.id,'data-eligible':'1',role:'button',tabindex:0,'aria-label':f.name+' 暂列席次 '+slots.filter(Boolean).length+'/'+slots.length,'aria-pressed':String(localFilter===f.id),class:'local-seat-svg'});
-  g.append(mk('rect',{x:x-size*.14,y:y-size*.14,width:w+size*.28,height:h+size*.28,rx:size*.2,fill:localFilter===f.id?'#f9edcd':'#fff',stroke:'#aebdc4','stroke-width':scale*.002}));
+  g.append(mk('rect',{x:card.x,y:card.y,width:card.w,height:card.h,rx:size*.22,fill:localFilter===f.id?'#f9edcd':'#fff',stroke:'#aebdc4','stroke-width':size*.065}),mk('text',{x:card.x+card.w/2,y:card.y+padding+header*.48,fill:'#35514e','font-size':size*.68,'font-weight':'700','text-anchor':'middle','dominant-baseline':'middle'},'选区 '+label));
   slots.forEach((entry,i)=>{
    const cx=x+(i%cols+.5)*pitch,cy=y+(Math.floor(i/cols)+.5)*pitch,slot=mk('g',{});
    slot.append(mk('circle',{cx,cy,r:size*.46,fill:entry?(entry.logo?'#fff':color(entry.party)):'#e5eaed',stroke:entry?.reserved?'#c08b22':'#9aabb5','stroke-width':entry?.reserved?size*.12:size*.05}));
    if(entry?.logo)slot.append(mk('image',{href:entry.logo,x:cx-size*.38,y:cy-size*.38,width:size*.76,height:size*.76}));
    slot.append(mk('title',{},entry?entry.name+' · '+party(entry.party)+(entry.reserved?' · 妇女保障':' · 暂列席次'):'尚未确定'));g.append(slot);
   });
-  layer.append(g);
+
+  badges.append(g);
  }
 }
 function directoryCards(s,matched){
