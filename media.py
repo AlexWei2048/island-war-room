@@ -68,6 +68,10 @@ def inspect_public(sid):
      item['embed_scripts']=[urljoin(u,v) for v in parser.urls if '.js' in v][:30]
      item['embed_head']=b[:2500]
      item['feed_context']=[b[max(0,m.start()-160):m.end()+300] for m in re.finditer(r'(?i)fetch\(|axios|\.json|\.csv|google|spreadsheet|apiUrl|dataUrl|voteData|票數|中選會',b)][:60]
+    if sid=='linetoday':
+     item['public_embeds']=[m[0][:1000] for m in re.finditer(r'<(?:iframe|embed|object)\b[^>]+>',b,re.I)][:20]
+     item['election_context']=[b[max(0,m.start()-160):m.end()+260] for m in re.finditer(r'(?i)即時開票|得票數|開票結果|Election2026|voteData|tally|resultFeed|datawrapper|flourish',b)][:24]
+     item['public_asset_urls']=[v[:300] for v in parser.urls if re.search(r'(?i)election|vote|embed|api|\.js',v)][:30]
     if sid=='yahoo':
      # Inspect public embeds and structured data without following unverified domains.
      item['public_embeds']=[{'tag':m[0][:900]} for m in re.finditer(r'<(?:iframe|embed|object)\b[^>]+>',b,re.I)][:24]
@@ -123,6 +127,8 @@ def inspect_public(sid):
       if allowed(sid,v) and not urlsplit(v).fragment:links.add(v)
    if sid=='cti':
     item['live_requests']=[b[max(0,m.start()-120):m.end()+240] for m in re.finditer(r'(?i)live.{0,30}(?:json|api|snapshot|feed|results|data)|(?:snapshot|tally|vote|result)[^\"\' ]{0,60}\\.json|live[A-Z][a-z]+Url|https?://[^\"\'\\s]+(?:election|live|cdn)',b)][:12]
+   if sid=='linetoday':
+    item['election_requests']=[b[max(0,m.start()-140):m.end()+260] for m in re.finditer(r'(?i)Election2026|voteData|tally|resultFeed|得票數|開票結果|election.{0,50}(?:api|json|feed|result)',b)][:18]
    if sid in ('rti','cti','voco','cna'):
     item['request_context']=[b[max(0,m.start()-150):m.end()+350] for m in re.finditer(r'(?i)\bfetch\s*\(|\$fetch\s*\(|useFetch\s*\(|\.json\b|https?://[^"''\s]+(?:api|vote|result)|(?:API_BASE|DATA_URL|FEED_URL)',b)][:18]
     if sid=='rti' and re.search(r'/results(?:-council)?\.',urlsplit(u).path):
