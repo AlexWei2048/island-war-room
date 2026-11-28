@@ -1042,6 +1042,10 @@ def cti_state(body):
  state=decode(root['state'])
  live=state.get('$slive')
  if not isinstance(live,dict):raise ValueError('中天尚无实时数据')
+ # The publisher displays its actual tally update time in Taipei local time.
+ # Use this same SSR response's explicit time rather than the settings clock.
+ displayed=re.search(r'更新時間\s*[:：]\s*<time\b[^>]*>\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s*</time>',body)
+ if displayed:live={**live,'_display_time':displayed[1]}
  return live
 def cti_parse_state(live,category,county=None):
  # Locate explicit settings and reported race objects in the live state alone.
@@ -1057,7 +1061,8 @@ def cti_parse_state(live,category,county=None):
  cfg=settings[0];mode=str(cfg['mode']).lower();phase=str(cfg['phase']).lower()
  # Accept only explicitly live/real operating modes, never demo, replay or test.
  if mode not in ('live','real','production','official','manual','normal','counting','actual') or any(x in mode+' '+phase for x in ('demo','mock','test','simulat','replay','preview','practice')):raise ValueError('中天非已验证正式报票模式: '+mode+' / '+phase)
- ts=stamp(cfg['updatedAt'])
+ try:ts=stamp(live.get('_display_time') or cfg['updatedAt'])
+ except ValueError as e:raise ValueError(str(e)+'; 中天时间='+str(cfg['updatedAt'])[:80]+'; 页面时间='+str(live.get('_display_time'))[:80])
  out={};bad={};seen={}
  for x in objects:
   if not all(k in x for k in ('raceId','reported','candidates','county','progress')):continue
@@ -1081,7 +1086,7 @@ def cti_parse_state(live,category,county=None):
    seen[key]=votes
    out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'CTI live page','time_basis':'source'}
   except (ValueError,KeyError,TypeError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
- return out,bad,{'mode':mode,'phase':phase,'updated_at':ts}
+ return out,bad,{'mode':mode,'phase':phase,'updated_at':ts,'settings_time':str(cfg['updatedAt'])[:80],'time_basis':'displayed' if live.get('_display_time') else 'settings'}
 def poll_cti():
  codes=[k.split(':')[1] for k in MAYORS];cursor=0
  while now()<END:
