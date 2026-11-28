@@ -314,4 +314,25 @@ class CollectorTests(unittest.TestCase):
   with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
    self.assertEqual(s.cec_parse(body,g)['rows'],{'a':100})
    with self.assertRaises(ValueError):s.cec_parse(body.replace('茹君','茹軍'),g)
+ def test_cti_live_state_complete_roster(self):
+  g=s.MAYORS['mayor:63000']
+  race={'raceId':'mayor-63000','county':{'code':'63000','name':'臺北市'},'reported':True,'progress':{'counted':100*len(g)},'candidates':[{'no':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]}
+  live={'settings':{'mode':'live','phase':'counting','updatedAt':'2026-11-28T16:05:00+08:00'},'mayors':{'counties':[race]}}
+  # Encode a minimal Nuxt reference table; numeric values are references too.
+  a=[['ShallowReactive',1],{}]
+  def encode(v):
+   i=len(a);a.append(None)
+   a[i]={k:encode(w) for k,w in v.items()} if isinstance(v,dict) else [encode(w) for w in v] if isinstance(v,list) else v
+   return i
+  a[1]['state']=encode({'$slive':live})
+  raw='<script id="__NUXT_DATA__" type="application/json">'+json.dumps(a)+'</script>'
+  self.assertEqual(s.cti_state(raw),live)
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,bad,_=s.cti_parse_state(s.cti_state(raw),'mayor')
+   self.assertEqual(rows['mayor:63000']['rows'],{r['id']:100 for r in g})
+   self.assertFalse(bad)
+   race['candidates'][0]['votes']=None
+   self.assertFalse(s.cti_parse_state(live,'mayor')[0])
+   live['settings']['mode']='demo'
+   with self.assertRaises(ValueError):s.cti_parse_state(live,'mayor')
 if __name__=='__main__':unittest.main()
