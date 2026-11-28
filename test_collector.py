@@ -308,4 +308,10 @@ class CollectorTests(unittest.TestCase):
     self.assertIsNotNone(db.execute("SELECT payload FROM partial_tallies WHERE source='tvbs' AND district='mayor:63000'").fetchone())
    c[0]['Name']='錯誤姓名'
    with self.assertRaises(ValueError):s.ltn_partial_rows(c,g,'tvNum','2026-11-28T16:05:00+08:00','tvTime')
+ def test_cec_typography_mismatch_guard(self):
+  g=[{'number':1,'name':'黃茹君 Haking Yumaʼ','id':'a'}]
+  body='<table><tr><th>號次</th><th>姓名</th><th>得票數</th></tr><tr><td>1</td><td>黄茹君 Haking Yuma’</td><td>100</td></tr></table>已送投票所數/總投票所數: 1/2 資料更新時間: 11/28 16:05'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(s.cec_parse(body,g)['rows'],{'a':100})
+   with self.assertRaises(ValueError):s.cec_parse(body.replace('茹君','茹軍'),g)
 if __name__=='__main__':unittest.main()
