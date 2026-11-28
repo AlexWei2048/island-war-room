@@ -61,27 +61,7 @@ print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 media.HOSTS['linetoday']=['today.line.me','line.today','line-scdn.net','line-apps.com']
 media.LANDING['linetoday']='https://today.line.me/tw/v3/tab/TOPIC-Election2026'
 media.PROBES['linetoday']=['https://line.today/tw/v3/tab/TOPIC-Election2026']
-SOURCES={
-'linetoday':{'name':'LINE TODAY','url':media.LANDING['linetoday'],'kind':'媒体'},
-'yahoo':{'name':'Yahoo新闻','url':'https://tw.news.yahoo.com/topic/2026election/','kind':'媒体'},
-'newtalk':{'name':'Newtalk新闻','url':'https://newtalk.tw/event/vote2026','kind':'中选会数据转引','interval':60},
-'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
-'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
-'pts':{'name':'公视','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'中选会数据转引','interval':60},
-'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/api/votecounting','kind':'媒体','interval':60},
-'ltn':{'name':'自由时报','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_CEC.txt','kind':'媒体'},
-'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
-'ftv':{'name':'民视新闻','url':'https://topic.ftvnews.com.tw/2026election/index2/','kind':'媒体'},
-'tvbs':{'name':'TVBS','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_TVBS.txt','kind':'媒体'},
-'setn':{'name':'三立新闻','url':'https://vote2-dot-ltn-election.de.r.appspot.com/outer/tvVote_1_SET.txt','kind':'媒体'},
-'ebc':{'name':'东森新闻','url':'https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json','kind':'媒体'},
-'cti':{'name':'中天新闻','url':'https://ctinews.com/election/live','kind':'媒体报票','interval':60},
-'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
-'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
-'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'},
-'voco':{'name':'VOCO News','url':'https://news.vocofm.com/voco-election-data.php?p=mayors','kind':'综合报票','interval':30},
-'rti':{'name':'台湾国际广播电台','url':'https://election2026.rti.org.tw/results.html','kind':'媒体'},
-'gvm':{'name':'远见杂志','url':'https://event.gvm.com.tw/2026_rank/vote.html','kind':'媒体'}}
+SOURCES={'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60}}
 STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
 DB=Path(os.environ.get('DB_PATH','/data/warroom.sqlite'));DB.parent.mkdir(parents=True,exist_ok=True)
 LOCK=threading.RLock()
@@ -1490,7 +1470,7 @@ def backup_loop():
   time.sleep(3600 if now()<END else 86400)
 def latest_uncached():
  with connect() as db:
-  items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
+  items=db.execute("SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY source,district) a ON s.rowid=a.id").fetchall()
   checks={(s,d):(checked,stamp) for s,d,checked,stamp in db.execute('SELECT source,district,checked,stamp FROM checks')}
   partials=db.execute('SELECT source,district,payload FROM partial_tallies').fetchall()
   calls=db.execute('SELECT source,district,candidate,stamp,url FROM news_calls').fetchall()
@@ -1511,8 +1491,6 @@ def latest_uncached():
  for sid,diag in MEDIA_DIAG.copy().items():
   if sid in result:result[sid]['diagnostic']=dict(diag)
  # Persisted source rows remain selectable after restart even before the next poll.
- for sid in media.HOSTS:
-  if result[sid]['data'] and result[sid]['state']=='unconfigured':result[sid].update(state='degraded',message='保留上一轮已验证票数')
  # Per-source persisted freshness: last successful validation vs actual source timestamp.
  # Observed timestamps are not evidence that a publisher has refreshed its vote feed.
  for sid,x in result.items():
@@ -1530,7 +1508,7 @@ def latest_uncached():
   if diag.get('errors',{}).get('HTTP 429') and not diag.get('valid'):
    x.update(state='degraded',message='上游限流，保留最后有效票数')
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
- for sid in ('cec','kaivote','udn'):
+ for sid in ('cec',):
   result[sid]['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':sum(s==sid and d in MAYOR_TOWNS for s,d,_ in items)}
  result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
  result['cec']['coverage']['town']['configured']=len({**TOWN_PROBE_PAGES,**TOWN_PAGES})
@@ -1589,7 +1567,7 @@ class Handler(BaseHTTPRequestHandler):
    county=q.get('county',[''])[0]
    if county!='all' and (not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS):return self.reply({'error':'invalid county'},status=400)
    source=q.get('source',['cec'])[0]
-   if source not in ('cec','kaivote','udn'):return self.reply({'error':'invalid source'},status=400)
+   if source!='cec':return self.reply({'error':'invalid source'},status=400)
    return self.reply(mayor_town_latest(county,source))
   if u.path=='/api/history':
    s=q.get('source',[''])[0];d=q.get('district',[''])[0]
@@ -1628,10 +1606,5 @@ def start_worker(name,target,args=()):
 if __name__=='__main__':
  threading.Thread(target=backup_loop,daemon=True,name='database-backup').start()
  threading.Thread(target=preflight,daemon=True).start()
- start_worker('kaivote',poll_kaivote)
- start_worker('pts',poll_pts)
- start_worker('cna-calls',poll_cna_calls)
- start_worker('ltn-cities',poll_ltn_cities)
- for sid in media.HOSTS:start_worker('media:'+sid,poll_media,(sid,))
  for category in ('mayor','council','mayor-town','town'):start_worker(category,poll_category,(category,))
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
