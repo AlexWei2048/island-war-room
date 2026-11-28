@@ -57,7 +57,11 @@ def town_probe_pages():
 TOWN_PROBE_PAGES=town_probe_pages()
 DIRECTORY.update(historical_format_probes=len(TOWN_PROBE_PAGES))
 print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
+# LINE TODAY public topic supplied by the operator; discovery only until verified.
+media.HOSTS['linetoday']=['today.line.me','line-scdn.net','line-apps.com']
+media.LANDING['linetoday']='https://today.line.me/tw/v3/tab/TOPIC-Election2026'
 SOURCES={
+'linetoday':{'name':'LINE TODAY','url':media.LANDING['linetoday'],'kind':'媒体'},
 'yahoo':{'name':'Yahoo新闻','url':'https://tw.news.yahoo.com/topic/2026election/','kind':'媒体'},
 'newtalk':{'name':'Newtalk新闻','url':'https://newtalk.tw/event/vote2026','kind':'中选会数据转引','interval':60},
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
