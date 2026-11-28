@@ -277,7 +277,8 @@ function localRace(g,s){
  return '<article class="race'+(district===g?' district-selected':'')+'" data-race="'+esc(g)+'"><div class="rhead"><h3>'+esc(label)+'</h3><div class="race-actions">'+watchButton(g)+'<button data-district="'+esc(g)+'">票数对照</button></div></div>'+scope+'<p class="small district-meta">'+statusPill(d)+(d?esc(d.sent+'/'+d.total+' 投开票所已回报 · '+d.as_of.slice(11,19)+' · 按得票排序'):'等待票数 · 按号次排序')+' · '+a.length+'名候选人'+(a[0].seats?' · 应选'+a[0].seats+'席':'')+(category==='council'&&a[0].quota?' · '+(a[0].quotaGroup?'同类别合计':'')+'妇女保障'+a[0].quota+'席':'')+'</p><div class="scroll"><table class="vote-table"><thead><tr><th>号次</th><th>候选人</th><th>政党</th><th>得票数</th><th>得票率</th></tr></thead><tbody>'+a.map(x=>{const v=value(g,x,s),pct=v!==null&&total>0?(v/total*100).toFixed(2)+'%':'—';return '<tr class="'+(leading.has(x.id)?(reserved.has(x.id)?'seat-reserved':'seat-leading'):'')+'"><td>'+x.number+'</td><td class="name">'+esc(x.name)+officialTag(s,g,x)+(leading.has(x.id)?'<span class="seat-tag">'+(reserved.has(x.id)?'妇保暂列':'暂列席次')+'</span>':'')+'</td><td><span class="party-dot" style="background:'+color(x.party)+'"></span>'+esc(party(x.party))+'</td><td class="num">'+fmt(v)+'</td><td>'+pct+'</td></tr>'}).join('')+'</tbody></table></div></article>';
 }
 const officialMark=(s,g,r)=>s.data?.[g]?.sent===s.data?.[g]?.total?s.data?.[g]?.marks?.[r.id]||'':'';
-const officialTag=(s,g,r)=>officialMark(s,g,r)==='◎'?'<span class="official-tag" title="中选会计票页标记，正式结果以公告为准">官方标记当选</span>':'';
+const officialWinner=(s,g,r)=>['◎','●'].includes(officialMark(s,g,r));
+const officialTag=(s,g,r)=>{const mark=officialMark(s,g,r);return ['◎','●'].includes(mark)?'<span class="official-tag" title="中选会计票页标记，正式结果以公告为准">'+(mark==='●'?'妇保当选标记':'官方当选标记')+'</span>':mark==='?'||mark==='？'?'<span class="seat-tag">同票待抽签</span>':mark==='<'||mark==='＜'?'<span class="seat-tag">未达最低当选票数</span>':''};
 let seatPartyHidden=new Set(),seatChartState=null;
 function seatPositions(n){
  if(n<=0)return [];
@@ -321,7 +322,7 @@ function renderOverview(s,all,ds){
   if(!hasData(s,g))continue;
   sent+=d.sent||0;stations+=d.total||0;if(d.sent===d.total)finished++;
   if(d.marks_available)knownOfficial++;
-  for(const r of a){const stat=get(r.party),v=value(g,r,s);if(v!==null){stat.votes+=v;total+=v}if(officialMark(s,g,r)==='◎')stat.official++}
+  for(const r of a){const stat=get(r.party),v=value(g,r,s);if(v!==null){stat.votes+=v;total+=v}if(officialWinner(s,g,r))stat.official++}
   const ids=category==='council'?(seatResults[g]?.rows||[]):[lead(g,s)?.id].filter(Boolean);
   for(const id of ids){const r=a.find(x=>x.id===id);if(r){get(r.party).leading++;allocated++}}
  }
@@ -341,8 +342,8 @@ function render(){
  const s=current();updateSeatResults(s);const matched=visible(),overview=category!=='mayor'&&!city,local=category!=='mayor'&&!!city,gs=localFilter&&local?matched.filter(g=>g===localFilter):matched,all=groupKeys(category,city),ds=all.filter(g=>hasData(s,g)),total=ds.reduce((n,g)=>n+Object.values(s.data[g].rows).reduce((a,b)=>a+b,0),0);
  renderOverview(s,all,ds);drawWatch(s);syncMapMode(s);
  $('notice').textContent=category==='mayor'?(s.message||'等待正式开票')+' · '+(s.checked_at?'最近检查 '+s.checked_at.replace('T',' ').slice(0,19):'尚无有效票数')+' · 未取得票数不显示为零':(category==='council'?'议员票数按来源实际回报展示；暂列席次不代表正式当选。':'此类别已载入正式候选人名单；自动采集尚未开放。');
- const last=ds.map(g=>s.data[g].source_updated_at||s.data[g].as_of).filter(Boolean).sort().at(-1),checked=s.collection?.[category]?.checked_at||s.checked_at;
- $('notice').textContent+=' · 来源最新时间 '+(last?last.replace('T',' ').slice(0,19):'—')+' · 最近采集检查 '+(checked?checked.replace('T',' ').slice(0,19):'—');
+ const last=ds.map(g=>s.data[g].source_updated_at||s.data[g].as_of).filter(Boolean).sort().at(-1),checked=s.collection?.[category]?.checked_at||(category==='mayor'?s.checked_at:null);
+ $('notice').textContent+=' · 来源最新时间 '+(last?last.replace('T',' ').slice(0,19):'—')+' · 最近采集检查 '+(checked?checked.replace('T',' ').slice(0,19):'—');if(source==='cec'&&s.coverage?.[category]){const c=s.coverage[category],diag=s.collection?.[category];$('notice').textContent+=' · 已配置 '+c.configured+'/'+c.total+' 选区'+(diag?' · 累计有效回报 '+diag.covered+'/'+diag.districts:'');if(!checked&&s.preflight?.checked_at)$('notice').textContent+=' · 开票前入口检测：'+(s.preflight.state==='reachable'?'可访问':'暂不可访问')}
  $('metrics').innerHTML=[[(city?city+'候选人':'当前类别候选人'),all.reduce((n,g)=>n+groups[g].length,0)],['选区已取得数据',ds.length+' / '+all.length],['已取得有效票数',ds.length?fmt(total):'—'],['已完整回报选区',ds.filter(g=>s.data[g].sent===s.data[g].total).length]].map(x=>'<div class="metric"><span class="muted">'+x[0]+'</span><strong>'+x[1]+'</strong></div>').join('');
  const counts={};for(const p of $('mapRegions').querySelectorAll('[data-city]')){
  const c=p.dataset.city,g='mayor:'+p.dataset.code,l=category==='mayor'?lead(g,s):null,selected=city===c;

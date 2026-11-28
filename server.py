@@ -9,12 +9,19 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT=Path(__file__).resolve().parent
 TZ=datetime.timezone(datetime.timedelta(hours=8))
 START=datetime.datetime(2026,11,28,16,tzinfo=TZ)
+END=datetime.datetime(2026,12,1,0,tzinfo=TZ)
+# 2026 election-specific root; old /zh-TW/ has been returning 403.
+CEC_BASE=os.environ.get('CEC_BASE','https://vote.cec.gov.tw/2026-local/zh-TW/').rstrip('/')+'/'
+if urlsplit(CEC_BASE).scheme!='https' or urlsplit(CEC_BASE).netloc!='vote.cec.gov.tw':
+ raise ValueError('CEC_BASE must use the official HTTPS counting host')
+PREFLIGHT={'state':'pending'}
+
 ROSTER=json.loads((ROOT/'roster.json').read_text())
 GROUP={}
 for r in ROSTER: GROUP.setdefault(r['districtId'],[]).append(r)
 MAYORS={k:v for k,v in GROUP.items() if v[0]['category']=='mayor'}
 SOURCES={
-'cec':{'name':'中选会','url':'https://vote.cec.gov.tw/zh-TW/','kind':'官方计票','interval':60},
+'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
 'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
@@ -58,7 +65,7 @@ def stamp(s):
  except ValueError:dt=datetime.datetime.strptime(s,'%Y/%m/%d %H:%M:%S')
  if dt.tzinfo is None:dt=dt.replace(tzinfo=TZ)
  dt=dt.astimezone(TZ)
- if dt<START or dt>now()+datetime.timedelta(minutes=2) or dt.date()>datetime.date(2026,11,29):raise ValueError('非本次正式开票时间')
+ if dt<START or dt>now()+datetime.timedelta(minutes=2) or dt>=END:raise ValueError('非本次正式开票时间')
  return dt.isoformat()
 class Tables(HTMLParser):
  def __init__(self):
@@ -81,14 +88,25 @@ class Tables(HTMLParser):
   if t=='table' and self.depth:self.depth-=1
 def cec_parse(body,group):
  p=Tables();p.feed(body);txt=re.sub(r'\s+',' ',' '.join(p.all))
+ # The result page title precedes its candidate table. Reject a different region or election.
+ title_match=re.search(r'<b\b[^>]*>(.*?)</b>',body,re.I|re.S)
+ if title_match:
+  title=norm(re.sub(r'<[^>]*>','',title_match.group(1))).replace('縣','县').replace('區','区').replace('鄉','乡').replace('鎮','镇')
+  city=norm(group[0].get('cityDisplay','')).replace('縣','县').replace('區','区')
+  if city and '候選人得票數' in title and city not in title:raise ValueError('计票页面县市不符')
+  cat=group[0].get('category')
+  if '候選人得票數' in title and cat=='mayor' and not any(x in title for x in ('市長選舉','县長選舉')):raise ValueError('计票页面类别不符')
+  if '候選人得票數' in title and cat=='council' and '議員選舉' not in title:raise ValueError('计票页面类别不符')
+
  mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
  if not mt:raise ValueError('没有来源更新时间')
  dt=stamp(mt.group(1))
- m=re.search(r'已送[^0-9]{0,30}(\d+)\s*/\s*(\d+)',txt)
+ m=re.search(r'已送[^0-9]{0,40}([0-9,]+)\s*/\s*([0-9,]+)',txt)
  if not m:raise ValueError('没有开票所进度')
- sent,total=map(int,m.groups())
+ sent,total=map(number,m.groups())
  if not 0<sent<=total:raise ValueError('尚未有已回报投开票所')
  expected={r['number']:r for r in group};found={};marks={};mark_column=False
+ if len(expected)!=len(group):raise ValueError('名单号次重复')
  for tab in p.tables:
   for i,h in enumerate(tab):
    h=list(map(norm,h))
@@ -108,9 +126,10 @@ def cec_parse(body,group):
 def fetch(url):
  req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
  with urllib.request.urlopen(req,timeout=10) as r:
+  if urlsplit(url).netloc=='vote.cec.gov.tw' and urlsplit(r.geturl()).netloc!='vote.cec.gov.tw':raise ValueError('官方页面重定向至非官方域名')
   b=r.read(4_000_001)
   if len(b)>4_000_000:raise ValueError('响应过大')
-  return b.decode(r.headers.get_content_charset() or 'utf-8')
+  return b.decode(r.headers.get_content_charset() or 'utf-8-sig')
 def save(source,district,p):
  digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available')},sort_keys=True).encode()).hexdigest()
  with LOCK,connect() as db:
@@ -125,6 +144,8 @@ def save(source,district,p):
 CURSORS={}
 READY=set()
 COLLECTION={}
+LAST_OUTCOMES={}
+POLL_ERRORS={}
 def select_batch(category,items,limit):
  if not items:return []
  offset=CURSORS.get(category,0)%len(items)
@@ -143,7 +164,8 @@ def collect_category(category):
    return 'ok'
   except urllib.error.HTTPError as e:return 'http_'+str(e.code)
   except (TimeoutError,urllib.error.URLError):return 'network'
-  except ValueError:return 'not_validated'
+  except ValueError as e:
+   return 'invalid:'+str(e)[:90]
   except Exception as e:
    print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
    return 'error'
@@ -163,20 +185,50 @@ def collect_category(category):
  with ThreadPoolExecutor(max_workers=3) as ex: outcomes=list(ex.map(one,batch))
  count=outcomes.count('ok')
  if count:READY.add(category)
- COLLECTION[category]={'checked_at':now().isoformat(),'districts':len(items),'checked':len(batch),'validated':count,'outcomes':{x:outcomes.count(x) for x in set(outcomes)}}
+ observed=now().isoformat()
+ for (district,_),outcome in zip(batch,outcomes):LAST_OUTCOMES[district]={'checked_at':observed,'outcome':outcome}
+ with connect() as db:
+  latest_rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source='cec' GROUP BY district) a ON s.rowid=a.id").fetchall()
+ current={k:json.loads(v) for k,v in latest_rows}
+ covered=sum(k in current for k,_ in items);completed=sum(k in current and current[k]['sent']==current[k]['total'] for k,_ in items)
+ errors={x:outcomes.count(x) for x in set(outcomes)}
+ COLLECTION[category]={'checked_at':observed,'districts':len(items),'checked':len(batch),'validated':count,'covered':covered,'complete':completed,'outcomes':errors}
+ print('CEC',category,json.dumps(COLLECTION[category],ensure_ascii=False),flush=True)
  return count
-def poll_category(category):
+def preflight():
+ # Root only before polls open; never ingest pre-election votes.
  while now()<START:
-  time.sleep(min(30,max(1,(START-now()).total_seconds())))
- while now()<datetime.datetime(2026,11,29,12,tzinfo=TZ):
   try:
-   count=collect_category(category)
-   if category=='mayor':
-    STATE['cec']={'state':'ok' if count else 'waiting','message':f'本轮 {count} 个县市通过校验' if count else '本轮未取得有效回报；保留已有票数','checked_at':now().isoformat()}
+   body=fetch(CEC_BASE)
+   PREFLIGHT.update(state='reachable',checked_at=now().isoformat(),message='计票入口可访问；正式票数尚未验证')
   except Exception as e:
+   PREFLIGHT.update(state='unavailable',checked_at=now().isoformat(),message=type(e).__name__+': '+str(e)[:100])
+  print('CEC preflight',json.dumps(PREFLIGHT,ensure_ascii=False),flush=True)
+  delay=(START-now()).total_seconds()
+  if delay<=0:break
+  time.sleep(min(300,max(1,delay)))
+def poll_category(category):
+ while now()<START:time.sleep(min(15,max(1,(START-now()).total_seconds())))
+ failures=0
+ while now()<END:
+  try:
+   count=collect_category(category);diagnostic=COLLECTION.get(category,{})
+   failures=0 if count else failures+1
+   POLL_ERRORS[category]=failures
+   if category=='mayor':
+    STATE['cec']={'state':'ok' if count else ('degraded' if diagnostic.get('covered') else 'waiting'),'message':f'县市长本轮 {count} 个选区通过校验；累计 {diagnostic.get("covered",0)}/{diagnostic.get("districts",0)}','checked_at':now().isoformat()}
+  except Exception as e:
+   failures+=1;POLL_ERRORS[category]=failures
    print('CEC poll:',category,type(e).__name__,str(e)[:120],flush=True)
-  time.sleep((60 if category=='mayor' else 30) if category in READY else 90)
- if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留历史数据'}
+  diag=COLLECTION.get(category,{})
+  if diag.get('districts',0)>0 and diag.get('complete')==diag['districts']:delay=300
+  elif now()>=datetime.datetime(2026,11,29,12,tzinfo=TZ):delay=300
+  elif failures:delay=min(300,30*2**min(3,failures-1))
+  else:delay=45 if category=='mayor' else 20
+  # Respect overload signals and never hammer an unavailable upstream.
+  if any(k in diag.get('outcomes',{}) for k in ('http_429','http_503','http_403')):delay=max(delay,90)
+  time.sleep(delay)
+ if category=='mayor':STATE['cec']={'state':'finished','message':'采集时段结束，保留最后有效数据'}
 def latest_uncached():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
@@ -188,6 +240,9 @@ def latest_uncached():
    if (s,d) in checks:item['checked_at'],item['source_updated_at']=checks[s,d]
    result[s]['data'][d]=item
  result['cec']['collection']={k:dict(v) for k,v in COLLECTION.copy().items()}
+ result['cec']['preflight']=dict(PREFLIGHT)
+ result['cec']['collector_failures']=dict(POLL_ERRORS)
+ result['cec']['coverage']={c:{'configured':sum(1 for g in GROUP.values() if g[0]['category']==c and g[0].get('page')),'total':sum(1 for g in GROUP.values() if g[0]['category']==c)} for c in ('mayor','council','town')}
  return {'server_time':now().isoformat(),'sources':result}
 def latest():
  with CACHE_LOCK:
@@ -222,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
   return self.reply({'error':'not found'},status=404)
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
 if __name__=='__main__':
+ threading.Thread(target=preflight,daemon=True).start()
  for category in ('mayor','council'):
   th=threading.Thread(target=poll_category,args=(category,),daemon=True)
   THREADS[category]=th;th.start()

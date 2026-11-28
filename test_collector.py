@@ -59,4 +59,15 @@ class CollectorTests(unittest.TestCase):
   s.save('cec','test-stale',{**base,'as_of':'2026-11-28T16:02:00+08:00','rows':{'a':90}})
   with s.connect() as db:
    self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-stale'").fetchone()[0],1)
+ def test_official_root(self):
+  self.assertEqual(s.SOURCES['cec']['url'],s.CEC_BASE)
+  self.assertEqual(s.CEC_BASE,'https://vote.cec.gov.tw/2026-local/zh-TW/')
+ def test_historical_shape_title_and_reserved_mark(self):
+  g=[{'number':1,'name':'甲','id':'a','category':'council','cityDisplay':'台北市'}]
+  page='<table><tr><td><b>臺北市 議員選舉 第1選舉區 候選人得票數</b></td></tr></table><p>投開票所數 已送/應送: 1,234/1,234</p><table><thead><tr><th>註記</th><th>號次</th><th>姓名</th><th>性別</th><th>得票數</th></tr></thead><tbody><tr><td>●</td><td>1</td><td>甲</td><td>女</td><td>9,123</td></tr></tbody></table><p>資料更新時間: 11/28 16:05:00</p>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   result=s.cec_parse(page,g)
+   self.assertEqual((result['sent'],result['total'],result['rows'],result['marks']),(1234,1234,{'a':9123},{'a':'●'}))
+   for bad in (page.replace('臺北市','新北市'),page.replace('議員選舉','市長選舉')):
+    with self.assertRaises(ValueError):s.cec_parse(bad,g)
 if __name__=='__main__':unittest.main()
