@@ -344,4 +344,14 @@ class CollectorTests(unittest.TestCase):
    seen.update(batch)
   self.assertEqual(seen,set(codes))
   self.assertEqual(cursor,24)
+ def test_pts_council_complete_roster(self):
+  key='council:63000:01';g=s.GROUP[key]
+  district={'district':'01','tbox_rcv':1,'tbox_tot':2,'candidates':[{'cand_no':r['number'],'cand_name':r.get('nameOriginal',r['name']),'tks':100} for r in g]}
+  doc={'record_time':'2026-11-28T16:05:00+08:00','counties':[{'county':'63000','districts':[district]}]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,bad=s.pts_council_parse(doc)
+   self.assertEqual(rows[key]['rows'],{r['id']:100 for r in g})
+   self.assertFalse(bad)
+   district['candidates'].pop()
+   self.assertFalse(s.pts_council_parse(doc)[0])
 if __name__=='__main__':unittest.main()
