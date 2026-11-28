@@ -370,4 +370,11 @@ class CollectorTests(unittest.TestCase):
   self.assertEqual(s.explicit_media_calls(g,[{'no':1,'status':'elected','sourceMark':'V','declarationSource':'self'},{'no':2,'status':'leading'}],'no','cti'),{'a':'◎'})
   self.assertEqual(s.explicit_media_calls(g,[{'number':1,'stamp_elected':True},{'number':2,'stamp_own':True}],'number','udn'),{'a':'◎'})
   self.assertEqual(s.explicit_media_calls(g,[{'no':1,'status':'elected'}],'no','cti'),{})
+ def test_cna_calls_only_explicit_complete_county_sections(self):
+  target='mayor:09020';g=s.MAYORS[target];r=g[0]
+  def body():
+   return '<h1>2026/11/28 九合一</h1>'+''.join('<h2>'+a[0].get('cityOriginal',a[0]['cityDisplay'])+'</h2>' + ('<p>'+r.get('nameOriginal',r['name'])+'</p><p>自行宣布當選（國民黨）</p>' if key==target else '<p>開票中</p>') for key,a in s.MAYORS.items())
+  self.assertEqual(s.cna_call_parse(body()),{target:r['id']})
+  self.assertEqual(s.cna_call_parse(body().replace('自行宣布當選','暫時領先')),{})
+  with self.assertRaises(ValueError):s.cna_call_parse('<h1>2026/11/28 九合一</h1><h2>金門縣</h2>')
 if __name__=='__main__':unittest.main()
