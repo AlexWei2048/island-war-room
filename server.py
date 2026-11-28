@@ -93,6 +93,8 @@ CACHE_LOCK=threading.Lock()
 LATEST_CACHE={'at':0,'payload':None,'json':None,'gzip':None}
 STATIC={}
 THREADS={}
+WORKER_STATUS={}
+WORKER_LOCK=threading.RLock()
 def now():return datetime.datetime.now(TZ)
 def norm(s):return ''.join(unicodedata.normalize('NFKC',str(s)).replace('臺','台').split())
 def number(x):
@@ -241,7 +243,7 @@ def fetch(url):
   if len(b)>4_000_000:raise ValueError('响应过大')
   return b.decode(r.headers.get_content_charset() or 'utf-8-sig')
 def save(source,district,p):
- digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available')},sort_keys=True).encode()).hexdigest()
+ digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available','provenance','upstream','time_basis')},sort_keys=True).encode()).hexdigest()
  with LOCK,connect() as db:
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
   last_check=db.execute('SELECT stamp FROM checks WHERE source=? AND district=?',(source,district)).fetchone()
@@ -569,12 +571,16 @@ LTN_CHANNELS={'setn':'SET','tvbs':'TVBS','ltn':'CEC'}
 LTN_CODES={2:'63000',3:'65000',4:'68000',5:'66000',6:'67000',7:'64000',21:'10017',22:'10018',10:'10004',11:'10005',18:'10015',17:'10002',24:'09020',25:'09007',12:'10007',13:'10008',14:'10009',23:'10020',15:'10010',16:'10013',19:'10014',20:'10016'}
 def city_token(x):
  return norm(x).translate(str.maketrans({'縣':'县','園':'园','東':'东','蘭':'兰','義':'义','雲':'云','蓮':'莲','門':'门','連':'连','灣':'湾'}))
+def candidate_name_token(name):
+ # Only typographic equivalents; do not equate different given-name characters.
+ value=norm(name).translate(str.maketrans({'黃':'黄','啓':'啟','豊':'豐','’':"'",'ʼ':"'",'‘':"'",'＇':"'"}))
+ return re.sub(r'[·・‧•･．.]','',value)
 def media_mayor_rows(group,cands,no_key,name_key,vote_key):
  expected={r['number']:r for r in group};votes={}
  if not isinstance(cands,list):raise ValueError('候选人集合无效')
  for c in cands:
   no=number(c[no_key]);r=expected.get(no)
-  if not r or r['id'] in votes or norm(c[name_key])!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人号次/姓名不符')
+  if not r or r['id'] in votes or candidate_name_token(c[name_key])!=candidate_name_token(r.get('nameOriginal',r['name'])):raise ValueError('候选人号次/姓名不符')
   value=c.get(vote_key)
   if value is None or value=='':continue
   votes[r['id']]=number(value)
@@ -941,6 +947,16 @@ def latest_uncached():
  # Persisted source rows remain selectable after restart even before the next poll.
  for sid in media.HOSTS:
   if result[sid]['data'] and result[sid]['state']=='unconfigured':result[sid].update(state='degraded',message='保留上一轮已验证票数')
+ # Per-source persisted freshness: last successful validation vs actual source timestamp.
+ # Observed timestamps are not evidence that a publisher has refreshed its vote feed.
+ for sid,x in result.items():
+  own=[(checked,source_stamp) for (src,d),(checked,source_stamp) in checks.items() if src==sid]
+  latest_check=max((a for a,b in own),default=None)
+  source_times=[p.get('source_updated_at') or p.get('as_of') for p in x['data'].values() if p.get('time_basis')!='observed']
+  source_times=[t for t in source_times if t]
+  with WORKER_LOCK:
+   worker=dict(WORKER_STATUS.get(sid if sid in ('kaivote','pts') else 'mayor' if sid=='cec' else 'media:'+sid,{}))
+  x['sync']={'last_validated_at':latest_check,'last_published_at':max(source_times,default=None),'worker':worker,'validated_regions':len(own)}
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
  for sid in ('cec','kaivote','udn'):
   result[sid]['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':sum(s==sid and d in MAYOR_TOWNS for s,d,_ in items)}
@@ -989,7 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
    running={k:v.is_alive() for k,v in THREADS.items()}
    collecting=now()<END
    dead=[k for k,v in running.items() if not v] if collecting else []
-   return self.reply({'ok':True,'collectors_ok':not dead,'dead_collectors':dead,'phase':'before_count' if now()<START else 'counting' if collecting else 'archive','candidates':len(ROSTER),'collectors':running,'collection':COLLECTION.copy(),'preflight':dict(PREFLIGHT),'directory':dict(DIRECTORY)})
+   with WORKER_LOCK:workers={k:dict(v) for k,v in WORKER_STATUS.items()}
+   return self.reply({'ok':True,'collectors_ok':not dead,'worker_status':workers,'dead_collectors':dead,'phase':'before_count' if now()<START else 'counting' if collecting else 'archive','candidates':len(ROSTER),'collectors':running,'collection':COLLECTION.copy(),'preflight':dict(PREFLIGHT),'directory':dict(DIRECTORY)})
   if u.path=='/api/latest':
    latest()
    with CACHE_LOCK:raw,compressed=LATEST_CACHE['json'],LATEST_CACHE['gzip']
@@ -1013,15 +1030,32 @@ class Handler(BaseHTTPRequestHandler):
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
 ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Original')} for row in ROSTER],ensure_ascii=False,separators=(',',':')).encode()
+def supervised_worker(name,target,args=()):
+ failures=0
+ while now()<END:
+  started=time.monotonic()
+  with WORKER_LOCK:WORKER_STATUS[name]={'state':'running','started_at':now().isoformat(),'restarts':failures}
+  try:
+   target(*args)
+   if now()>=END:break
+   reason='worker returned before end of collection'
+  except Exception as e:
+   reason=type(e).__name__+': '+str(e)[:150]
+  # Long-running workers that crash once should not inherit excessive backoff.
+  failures=1 if time.monotonic()-started>600 else failures+1
+  delay=min(300,15*2**min(4,failures-1))
+  with WORKER_LOCK:WORKER_STATUS[name]={'state':'retrying','restarts':failures,'error':reason,'retry_after_seconds':delay,'checked_at':now().isoformat()}
+  print('WORKER RECOVERY',name,reason,'retry',delay,flush=True)
+  time.sleep(delay)
+ with WORKER_LOCK:WORKER_STATUS[name]={'state':'finished','checked_at':now().isoformat(),'restarts':failures}
+def start_worker(name,target,args=()):
+ th=threading.Thread(target=supervised_worker,args=(name,target,args),name=name,daemon=True)
+ THREADS[name]=th;th.start()
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
- th=threading.Thread(target=poll_kaivote,daemon=True);THREADS['kaivote']=th;th.start()
- th=threading.Thread(target=poll_pts,daemon=True);THREADS['pts']=th;th.start()
- th=threading.Thread(target=poll_ltn_cities,daemon=True);THREADS['ltn-cities']=th;th.start()
- for sid in media.HOSTS:
-  th=threading.Thread(target=poll_media,args=(sid,),daemon=True)
-  THREADS['media:'+sid]=th;th.start()
- for category in ('mayor','council','mayor-town','town'):
-  th=threading.Thread(target=poll_category,args=(category,),daemon=True)
-  THREADS[category]=th;th.start()
+ start_worker('kaivote',poll_kaivote)
+ start_worker('pts',poll_pts)
+ start_worker('ltn-cities',poll_ltn_cities)
+ for sid in media.HOSTS:start_worker('media:'+sid,poll_media,(sid,))
+ for category in ('mayor','council','mayor-town','town'):start_worker(category,poll_category,(category,))
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
