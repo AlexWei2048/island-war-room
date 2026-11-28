@@ -576,7 +576,7 @@ def candidate_name_token(name):
  # Only typographic equivalents; do not equate different given-name characters.
  value=norm(name).translate(str.maketrans({'黃':'黄','啓':'啟','豊':'豐','’':"'",'ʼ':"'",'‘':"'",'＇':"'"}))
  return re.sub(r'[·・‧•･．.]','',value)
-def media_mayor_rows(group,cands,no_key,name_key,vote_key):
+def media_mayor_rows(group,cands,no_key,name_key,vote_key,allow_zero=False):
  expected={r['number']:r for r in group};votes={}
  if not isinstance(cands,list):raise ValueError('候选人集合无效')
  for c in cands:
@@ -586,7 +586,7 @@ def media_mayor_rows(group,cands,no_key,name_key,vote_key):
   if value is None or value=='':continue
   votes[r['id']]=number(value)
  if set(votes)!={r['id'] for r in group}:raise ValueError('候选人名单不完整')
- if not any(votes.values()):raise ValueError('尚无实际票数')
+ if not allow_zero and not any(votes.values()):raise ValueError('尚无实际票数')
  return votes
 def ebc_parse(doc):
  ts=stamp(doc['update']);out={};bad={};seen=set()
@@ -735,6 +735,29 @@ def udn_town_parse(doc,code,observed):
    out[key]={'as_of':ts,'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'source' if doc.get('updatedAt') or doc.get('updateTime') else 'observed'}
   except (ValueError,KeyError,TypeError):continue
  return out
+def udn_complete_town_sum(doc,code,observed):
+ # Use a single published county response, never combine cached rows across
+ # times. Require every configured township and every candidate explicitly.
+ county=UDN_CODES[code];key='mayor:'+county;parent=MAYORS[key]
+ if city_token(doc['city']) not in (city_token(parent[0].get('cityOriginal','')),city_token(parent[0].get('cityDisplay',''))):raise ValueError('县市不符')
+ expected={k:g for k,g in MAYOR_TOWNS.items() if g[0]['parentDistrict']==key}
+ if not expected or not isinstance(doc.get('area_list'),list) or len(doc['area_list'])!=len(expected):raise ValueError('乡镇覆盖不完整')
+ totals={r['id']:0 for r in parent};seen=set()
+ for area in doc['area_list']:
+  k='mayor-town:'+county+':'+str(area['district']).zfill(3);g=expected.get(k)
+  if not g or k in seen or city_token(area['desc']) not in (city_token(g[0]['townOriginal']),city_token(g[0]['townDisplay'])):raise ValueError('乡镇标识不符')
+  seen.add(k)
+  rows=media_mayor_rows(g,area['candidates'],'number','name','votes',allow_zero=True)
+  for rid,v in rows.items():totals[rid]+=v
+ if seen!=set(expected) or not any(totals.values()):raise ValueError('尚无完整有效县市票数')
+ raw_time=doc.get('updatedAt') or doc.get('updateTime')
+ return key,{'as_of':stamp(raw_time or observed),'sent':None,'total':None,'rows':totals,'marks':{},'marks_available':False,'provenance':'published_media','upstream':'UDN township subtotals','time_basis':'source' if raw_time else 'observed','aggregation':'complete_same_response_townships','townships':len(seen)}
+def save_udn_town_sum(key,p):
+ # Do not replace a direct county result with a computed subtotal.
+ with LOCK,connect() as db:
+  prev=db.execute("SELECT payload FROM snapshots WHERE source='udn' AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1",(key,)).fetchone()
+  if prev and json.loads(prev[0]).get('aggregation')!='complete_same_response_townships':return 'direct_preferred'
+ return save('udn',key,p)
 def poll_udn():
  cursor=0
  while now()<END:
@@ -750,12 +773,12 @@ def poll_udn():
    nonempty=next((c for c in doc.values() if isinstance(c,dict) and c.get('candidate')),None)
    if nonempty is not None:
     print('UDN candidate sample',json.dumps({'shape':media.json_shape(nonempty),'source_labels':sorted({str(item.get('source')) for cand in nonempty['candidate'] for item in (cand.get('list') or []) if isinstance(item,dict)})},ensure_ascii=False)[:3500],flush=True)
-   for endpoint in ('votecounting_member','votecounting_first'):
+   for endpoint in (('votecounting_member','votecounting_first') if cursor%44==0 else ()):
     try:
      payload=json.loads(media.get('udn',UDN_BASE+endpoint))
      print('UDN detail',endpoint,json.dumps(media.json_shape(payload),ensure_ascii=False)[:4500],flush=True)
     except Exception as e:print('UDN detail error',endpoint,type(e).__name__,str(e)[:100],flush=True)
-   codes=list(UDN_CODES);town_n=0;city_n=0;detail_errors={}
+   codes=list(UDN_CODES);town_n=0;city_n=0;sum_n=0;sum_errors={};detail_errors={}
    for _ in range(4):
     code=codes[cursor%len(codes)];cursor+=1
     try:
@@ -775,12 +798,16 @@ def poll_udn():
     try:
      payload=json.loads(media.get('udn',UDN_BASE+'votecounting_mayor?city='+code))
      town_n+=sum(save('udn',k,p)!='stale' for k,p in udn_town_parse(payload,code,now().isoformat()).items())
+     try:
+      key,p=udn_complete_town_sum(payload,code,now().isoformat())
+      sum_n+=save_udn_town_sum(key,p) in ('saved','unchanged')
+     except (ValueError,KeyError,TypeError) as e:sum_errors[str(e)]=sum_errors.get(str(e),0)+1
     except Exception as e:
      print('UDN town error',code,type(e).__name__,str(e)[:100],flush=True)
      if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):break
-   MEDIA_DIAG['udn'].update(town_valid=town_n,city_detail_valid=city_n,city_detail_rejected=detail_errors)
-   if n or city_n or town_n:STATE['udn'].update(state='ok',message=f'本轮总览 {n}、县市详情 {city_n}、乡镇细分 {town_n} 个有效回报')
-   print('UDN CITY DETAIL',json.dumps({'valid':city_n,'rejected':detail_errors},ensure_ascii=False),flush=True)
+   MEDIA_DIAG['udn'].update(town_valid=town_n,city_detail_valid=city_n,city_detail_rejected=detail_errors,complete_town_sum_valid=sum_n,complete_town_sum_rejected=sum_errors)
+   if n or city_n or town_n or sum_n:STATE['udn'].update(state='ok',message=f'本轮总览 {n}、县市详情 {city_n}、完整乡镇汇总 {sum_n}、乡镇细分 {town_n} 个有效回报')
+   print('UDN CITY DETAIL',json.dumps({'valid':city_n,'rejected':detail_errors,'complete_town_sums':sum_n,'sum_rejected':sum_errors},ensure_ascii=False),flush=True)
    print('UDN TOWNS',town_n,flush=True)
   except Exception as e:
    print('UDN error',type(e).__name__,str(e)[:160],flush=True)
@@ -814,6 +841,11 @@ def voco_parse(doc,part):
      if len(matches)!=1:raise ValueError('选区不匹配')
      key,g=matches[0]
      cands=[{'no':c[0],'name':c[1],'votes':c[3]} for c in race['c']]
+     # CEC's official bulletin names #9 洪建興; this publisher prints 洪健興.
+     # Scope this documented spelling correction to the one race and ballot.
+     if key=='council:10007:08':
+      for c in cands:
+       if str(c['no'])=='9' and c['name']=='洪健興':c['name']='洪建興'
      store(key,g,cands,race,'CEC')
     except (ValueError,KeyError,TypeError,IndexError) as e:
      bad[str(e)]=bad.get(str(e),0)+1
@@ -855,8 +887,10 @@ def cna_parse(raw,county,observed):
  for row in table['rows']:
   cells=row.get('c') or []
   def val(i):return cells[i].get('v') if i<len(cells) and isinstance(cells[i],dict) else None
+  def whole(v):return int(v) if type(v)==float and v>=0 and v.is_integer() and v<=2**53-1 else v
   if val(0) is None or not val(1):continue
-  cands.append({'number':val(0),'name':val(1),'votes':val(3)})
+  if str(val(1)).strip() in ('合計','總計','合计','总计'):continue
+  cands.append({'number':whole(val(0)),'name':val(1),'votes':whole(val(3))})
  votes=media_mayor_rows(group,cands,'number','name','votes')
  return key,{'as_of':stamp(observed),'sent':None,'total':None,'rows':votes,'marks':{},'marks_available':False,'provenance':'published_media','time_basis':'observed'}
 def poll_cna():
