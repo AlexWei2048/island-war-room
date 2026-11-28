@@ -365,4 +365,9 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(rows[key]['sent'],1)
    area['candidates'].pop()
    self.assertFalse(s.udn_council_parse(doc,'tpc','2026-11-28T16:05:00+08:00')[0])
+ def test_media_declarations_explicit_only(self):
+  g=[{'number':1,'id':'a'},{'number':2,'id':'b'}]
+  self.assertEqual(s.explicit_media_calls(g,[{'no':1,'status':'elected','sourceMark':'V','declarationSource':'self'},{'no':2,'status':'leading'}],'no','cti'),{'a':'◎'})
+  self.assertEqual(s.explicit_media_calls(g,[{'number':1,'stamp_elected':True},{'number':2,'stamp_own':True}],'number','udn'),{'a':'◎'})
+  self.assertEqual(s.explicit_media_calls(g,[{'no':1,'status':'elected'}],'no','cti'),{})
 if __name__=='__main__':unittest.main()
