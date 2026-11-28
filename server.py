@@ -1,5 +1,5 @@
 """Island Decision Desk: source-specific, fail-closed election count collector."""
-import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib,gzip
+import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib,gzip,shutil
 import media
 from html.parser import HTMLParser
 from pathlib import Path
@@ -1391,6 +1391,68 @@ def poll_media(sid):
    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):
     time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
   time.sleep(min(300,30*2**min(3,failures)) if failures else 30)
+def coverage_audit(items):
+ # Compare only complete candidate rosters, against official completed counting.
+ expected={**GROUP,**MAYOR_TOWNS}
+ labels={}
+ for k,g in expected.items():
+  r=g[0]
+  labels[k]=(r.get('cityDisplay','')+' · '+r.get('townDisplay','')) if k in MAYOR_TOWNS else r.get('district',k)
+ for k in MAYOR_TOWN_UNMATCHED:labels['unmatched:'+k]='区划未匹配 '+k
+ keys={c:[k for k,g in GROUP.items() if g[0]['category']==c] for c in ('mayor','council','town')}
+ keys['mayor-town']=list(MAYOR_TOWNS)+['unmatched:'+k for k in MAYOR_TOWN_UNMATCHED]
+ valid={}
+ for sid,k,body in items:
+  if k not in expected:continue
+  p=json.loads(body);rows=p.get('rows',{})
+  if set(rows)=={r['id'] for r in expected[k]} and all(type(v)==int and v>=0 for v in rows.values()):valid[sid,k]=p
+ def complete(p):return bool(p and type(p.get('total'))==int and p['total']>0 and p.get('sent')==p['total'])
+ out={}
+ for sid in SOURCES:
+  if sid in ('tvbs','setn'):continue
+  audit={}
+  for cat,ks in keys.items():
+   if cat=='mayor-town' and sid not in ('cec','kaivote','udn'):continue
+   got=[k for k in ks if (sid,k) in valid]
+   missing=[{'id':k,'name':labels[k]} for k in ks if (sid,k) not in valid]
+   same=[];different=[];pending=0
+   if sid!='cec':
+    for k in got:
+     official=valid.get(('cec',k))
+     if not complete(official):pending+=1;continue
+     own=valid[sid,k]
+     if own['rows']==official['rows']:same.append(k)
+     else:different.append({'id':k,'name':labels[k],'source_complete':complete(own)})
+   audit[cat]={'total':len(ks),'reported':len(got),'complete':sum(complete(valid[sid,k]) for k in got),'missing':missing,'same':len(same),'different':different,'awaiting_official':pending}
+  out[sid]=audit
+ return out
+BACKUP_STATUS={'state':'pending'}
+def backup_database():
+ directory=DB.parent/'backups';directory.mkdir(exist_ok=True)
+ # A consistent online SQLite backup, rotating two slots on the existing volume.
+ slot=int(now().timestamp()//3600)%2
+ dest=directory/f'warroom-{slot}.sqlite';temp=directory/f'warroom-{slot}.tmp'
+ size=DB.stat().st_size
+ if shutil.disk_usage(directory).free<max(32*1024*1024,size*2):raise OSError('insufficient backup disk space')
+ if temp.exists():temp.unlink()
+ try:
+  with connect() as src:
+   target=sqlite3.connect(temp)
+   try:
+    src.backup(target,pages=256,sleep=.05)
+    if target.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('backup integrity check failed')
+   finally:target.close()
+  os.replace(temp,dest)
+ finally:
+  if temp.exists():temp.unlink()
+ BACKUP_STATUS.update(state='ok',last_success=now().isoformat(),size_bytes=dest.stat().st_size)
+ print('DATABASE BACKUP OK',dest.name,dest.stat().st_size,flush=True)
+def backup_loop():
+ while True:
+  try:backup_database()
+  except Exception as e:
+   BACKUP_STATUS.update(state='error');print('DATABASE BACKUP ERROR',type(e).__name__,str(e)[:150],flush=True)
+  time.sleep(3600 if now()<END else 86400)
 def latest_uncached():
  with connect() as db:
   items=db.execute('SELECT s.source,s.district,s.payload FROM snapshots s JOIN (SELECT source,district,MAX(rowid) id FROM snapshots GROUP BY source,district) a ON s.rowid=a.id').fetchall()
@@ -1439,7 +1501,7 @@ def latest_uncached():
  result['cec']['coverage']['town']['configured']=len({**TOWN_PROBE_PAGES,**TOWN_PAGES})
  result['cec']['coverage']['town']['directory_confirmed']=len(TOWN_PAGES)
  result['cec']['coverage']['town']['historical_format_probes']=len(TOWN_PROBE_PAGES)
- return {'server_time':now().isoformat(),'sources':result}
+ return {'server_time':now().isoformat(),'sources':result,'coverage_audit':coverage_audit(items),'phase':'before_count' if now()<START else 'counting' if now()<END else 'archive','backup':dict(BACKUP_STATUS)}
 def latest():
  with CACHE_LOCK:
   if LATEST_CACHE['payload'] is None or time.monotonic()-LATEST_CACHE['at']>=3:
@@ -1528,6 +1590,7 @@ def start_worker(name,target,args=()):
  th=threading.Thread(target=supervised_worker,args=(name,target,args),name=name,daemon=True)
  THREADS[name]=th;th.start()
 if __name__=='__main__':
+ threading.Thread(target=backup_loop,daemon=True,name='database-backup').start()
  threading.Thread(target=preflight,daemon=True).start()
  start_worker('kaivote',poll_kaivote)
  start_worker('pts',poll_pts)
