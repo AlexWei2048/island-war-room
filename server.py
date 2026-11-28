@@ -99,7 +99,7 @@ def number(x):
 def stamp(s):
  if not s:raise ValueError('缺失来源时间')
  s=re.sub(r'\s+',' ',str(s)).strip()
- if re.fullmatch(r'\d{1,2}/\d{1,2} \d{2}:\d{2}:\d{2}',s):s='2026/'+s
+ if re.fullmatch(r'\d{1,2}[-/]\d{1,2} \d{1,2}:\d{2}:\d{2}',s):s='2026/'+s.replace('-','/')
  try:dt=datetime.datetime.fromisoformat(s.replace('Z','+00:00'))
  except ValueError:dt=datetime.datetime.strptime(s,'%Y/%m/%d %H:%M:%S')
  if dt.tzinfo is None:dt=dt.replace(tzinfo=TZ)
@@ -203,7 +203,7 @@ def cec_parse(body,group):
    if not city or city not in title or not any(x in title for x in ('市長選舉','县長選舉')) or '候選人' not in raw or expected_town not in raw:raise ValueError('县市长乡镇计票页面地区/类别不符')
  elif group[0].get('category') in ('mayor-town','town'):raise ValueError('乡镇计票页面缺少标题')
 
- mt=re.search(r'資料更新時間\s*[:：]\s*((?:\d{4}/)?\d{1,2}/\d{1,2}\s+\d{2}:\d{2}:\d{2})',txt)
+ mt=re.search(r'(?:資料更新時間|最後更新時間|更新時間|資料時間)\s*[:：]?\s*((?:(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2})[ T]+\d{1,2}:\d{2}:\d{2}(?:\+08:00)?)',txt)
  if not mt:raise ValueError('没有来源更新时间')
  dt=stamp(mt.group(1))
  m=re.search(r'已送[^0-9]{0,40}([0-9,]+)\s*/\s*([0-9,]+)',txt)
@@ -260,6 +260,15 @@ def select_batch(category,items,limit):
  batch=[items[(offset+i)%len(items)] for i in range(n)]
  CURSORS[category]=(offset+n)%len(items)
  return batch
+CEC_SAMPLE_AT={}
+TOWN_WORKING={}
+TOWN_PATH_TRIES={}
+def cec_sample(category,district,body,error):
+ if time.monotonic()-CEC_SAMPLE_AT.get(category,-1000)<90:return
+ CEC_SAMPLE_AT[category]=time.monotonic()
+ p=Tables();p.feed(body)
+ txt=re.sub(r'\s+',' ',' '.join(p.all)).strip()
+ print('CEC sample',json.dumps({'category':category,'district':district,'error':str(error),'bytes':len(body),'text':txt[:1800],'tail':txt[-700:],'headers':[tab[0] for tab in p.tables if tab][:5]},ensure_ascii=False),flush=True)
 def collect_category(category):
  items=list(MAYOR_TOWNS.items()) if category=='mayor-town' else [(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
  if category=='town':
@@ -269,8 +278,18 @@ def collect_category(category):
  if not items:return 0
  def one(item):
   district,g=item
+  body=None
   try:
-   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g)
+   page=g[0]['page']
+   if category=='town' and district not in TOWN_PAGES:
+    original=TOWN_PROBE_PAGES.get(district,page)
+    prefix='D2' if district.split(':')[1] in ('63000','65000','68000','66000','67000','64000') else 'D1'
+    options=list(dict.fromkeys([original.replace('TD/',prefix+'/',1),original,original.replace('TD/',('D1' if prefix=='D2' else 'D2')+'/',1)]))
+    page=TOWN_WORKING.get(district) or options[TOWN_PATH_TRIES.get(district,0)%len(options)]
+    TOWN_PATH_TRIES[district]=TOWN_PATH_TRIES.get(district,0)+1
+   body=fetch(SOURCES['cec']['url']+page)
+   data=cec_parse(body,g)
+   if category=='town':TOWN_WORKING[district]=page
    outcome=save('cec',district,data)
    return 'stale' if outcome=='stale' else 'ok'
   except urllib.error.HTTPError as e:
@@ -278,6 +297,7 @@ def collect_category(category):
    return 'http_'+str(e.code)
   except (TimeoutError,urllib.error.URLError):return 'network'
   except ValueError as e:
+   if body is not None:cec_sample(category,district,body,e)
    return 'invalid:'+str(e)[:90]
   except Exception as e:
    print('CEC collector:',category,district,type(e).__name__,str(e)[:120],flush=True)
@@ -449,11 +469,14 @@ def poll_kaivote():
     if len(raw)>12_000_000:raise ValueError('响应过大')
     doc=json.loads(raw)
     def shape(x,depth=0):
-     if depth>=7:return type(x).__name__
-     if isinstance(x,dict):return {str(k):shape(v,depth+1) for k,v in list(x.items())[:3]}
+     if depth>=9:return type(x).__name__
+     if isinstance(x,dict):return {str(k):shape(v,depth+1) for k,v in list(x.items())[:8]}
      if isinstance(x,list):return [shape(x[0],depth+1)] if x else []
      return x if isinstance(x,(int,float,bool)) or x is None else str(x)[:100]
-    rows,bad=kaivote_parse(doc)
+    try:rows,bad=kaivote_parse(doc)
+    except (ValueError,TypeError,KeyError):
+     print('KAIVOTE envelope',json.dumps({'stage':doc.get('stage'),'generatedAt':doc.get('generatedAt'),'sample':{k:shape(doc.get(k)) for k in ('mayors','mayorTowns','council','townMayors')}},ensure_ascii=False)[:14000],flush=True)
+     raise
     valid=sum(save('kaivote',k,v)!='stale' for k,v in rows.items())
     diag={'checked_at':now().isoformat(),'state':'validated' if valid else 'no_valid_rows','bytes':len(raw),'keys':list(doc),'stage':doc.get('stage'),'valid':valid,'rejected':bad}
     if not valid:diag['sample']={k:shape(doc.get(k),0) for k in ('mayors','mayorTowns','council','townMayors')}
@@ -471,7 +494,7 @@ def poll_kaivote():
    STATE['kaivote']={**STATE['kaivote'],'state':'degraded','message':'开票网接口或字段校验异常，保留最后有效票数'}
    MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','error':type(e).__name__,'message':str(e)[:100]}
    print('KAIVOTE error',type(e).__name__,str(e)[:100],flush=True)
-  time.sleep(30 if now()>=START else 60)
+  time.sleep(30 if now()>=START else min(60,max(1,(START-now()).total_seconds())))
 def poll_media(sid):
  # Separate per-source worker: a failed media connection never blocks CEC.
  next_probe=0;failures=0
