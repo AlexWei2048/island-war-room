@@ -72,71 +72,10 @@ def inspect_public(sid):
   try:
    b=get(sid,u);links.update(hints(sid,u,b))
    item={'script':u,'bytes':len(b)}
-   if sid=='ltn' and re.search(r'/realtime-(mayor|status|elected|tv)\.js
-  except urllib.error.HTTPError as e:report.append({'script':u,'http':e.code})
-  except Exception as e:report.append({'script':u,'error':type(e).__name__})
- # Probe a bounded number of explicit same-origin JSON links published by the source.
- checked={x.get('url') for x in report}
- for u in sorted(links):
-  if not urlsplit(u).path.endswith('.json') or u in checked:continue
-  if sum('feed' in x for x in report)>=2:break
-  try:
-   b=get(sid,u);j=json.loads(b);report.append({'feed':u,'status':'reachable','bytes':len(b),'sample':json_shape(j)})
-  except urllib.error.HTTPError as e:report.append({'feed':u,'http':e.code})
-  except Exception as e:report.append({'feed':u,'error':type(e).__name__})
- return {'probes':report,'candidate_links':sorted(links)[:25],'script_count':len(assets)}
-def field(obj,path):
- if not isinstance(path,str) or not path:raise ValueError('缺少字段映射')
- for part in path.split('.'):
-  if not isinstance(obj,dict) or part not in obj:raise ValueError('缺失字段 '+path)
-  obj=obj[part]
- return obj
-def normalize(body,cfg,groups,stamp,number,norm):
- """Explicit mapping only. No inference from arbitrary names/numbers in page text."""
- doc=json.loads(body)
- if cfg.get('provenance') not in ('independent','mixed'):raise ValueError('数据来源未经核验')
- ts=stamp(field(doc,cfg['timestamp']))
- races=field(doc,cfg['races'])
- if isinstance(races,dict):races=list(races.values())
- if not isinstance(races,list):raise ValueError('选区集合无效')
- out={};seen=set();bad=0
- for race in races:
-  try:
-   raw=str(field(race,cfg['district']))
-   key=cfg.get('district_map',{}).get(raw,raw)
-   if key not in groups:continue
-   if key in seen:out.pop(key,None);raise ValueError('重复选区')
-   seen.add(key);g=groups[key]
-   if g[0]['category'] not in cfg['categories']:continue
-   expected={r['number']:r for r in g};votes={}
-   candidates=field(race,cfg['candidates'])
-   if not isinstance(candidates,list):raise ValueError('候选人集合无效')
-   for cand in candidates:
-    no=number(field(cand,cfg['number']));r=expected.get(no)
-    if not r or r['id'] in votes or norm(field(cand,cfg['name']))!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人不符')
-    votes[r['id']]=number(field(cand,cfg['votes']))
-   if set(votes)!={r['id'] for r in g}:raise ValueError('名单不完整')
-   sent=total=None
-   if cfg.get('sent') and cfg.get('total'):
-    sent=number(field(race,cfg['sent']));total=number(field(race,cfg['total']))
-    if not 0<sent<=total:raise ValueError('进度无效')
-   if not any(votes.values()) and sent is None:raise ValueError('无实际票数及回报进度')
-   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':cfg['provenance']}
-  except (ValueError,TypeError,KeyError):bad+=1
- return out,bad
-def read_config(path,sid):
- try:doc=json.loads(Path(path).read_text())
- except (OSError,ValueError):return None
- cfg=doc.get(sid) if isinstance(doc,dict) else None
- if not isinstance(cfg,dict) or not cfg.get('enabled'):return None
- if not allowed(sid,cfg.get('url','')) or cfg.get('provenance') not in ('independent','mixed'):raise ValueError('未经验证的媒体配置')
- if not isinstance(cfg.get('categories'),list) or not set(cfg['categories'])<= {'mayor','council','town'} or not cfg['categories']:raise ValueError('选举类别无效')
- return cfg
-,urlsplit(u).path):
-    # Public AJAX requests resolve against the document, not the JS asset.
+   if sid in ('ltn','ebc','udn') and (sid!='ltn' or '/realtime-' in urlsplit(u).path):
     links.update(hints(sid,LANDING[sid],b))
-    candidates=[line.strip()[:350] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
-    item['request_expressions']=candidates[:12]
+    candidates=[line.strip()[:450] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
+    item['request_expressions']=candidates[:15]
     for raw in re.findall(r'''["']([^"'<> \t\r\n]{1,200}\.json(?:\?[^"'<> \t\r\n]{0,100})?)["']''',b):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)
