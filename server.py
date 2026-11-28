@@ -148,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
    if s not in SOURCES or d not in GROUP:return self.reply({'error':'invalid query'},status=400)
    with connect() as db: rows=db.execute('SELECT payload FROM snapshots WHERE source=? AND district=? ORDER BY stamp,rowid',(s,d)).fetchall()
    return self.reply([json.loads(r[0]) for r in rows])
+  if re.fullmatch(r'/maps/\d{5}\.json',u.path):
+   path=ROOT/u.path.lstrip('/')
+   if path.is_file():return self.reply(path.read_bytes())
+   return self.reply({'error':'not found'},status=404)
   if u.path in ('/','/index.html'):return self.reply((ROOT/'index.html').read_bytes(),'text/html; charset=utf-8')
   return self.reply({'error':'not found'},status=404)
 if __name__=='__main__':
