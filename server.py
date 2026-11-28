@@ -444,7 +444,11 @@ class Handler(BaseHTTPRequestHandler):
   except (BrokenPipeError,ConnectionResetError):pass
  def do_GET(self):
   u=urlsplit(self.path);q=parse_qs(u.query)
-  if u.path=='/health':return self.reply({'ok':True,'candidates':len(ROSTER),'collectors':{k:v.is_alive() for k,v in THREADS.items()},'collection':COLLECTION.copy()})
+  if u.path=='/health':
+   running={k:v.is_alive() for k,v in THREADS.items()}
+   collecting=now()<END
+   dead=[k for k,v in running.items() if not v] if collecting else []
+   return self.reply({'ok':True,'collectors_ok':not dead,'dead_collectors':dead,'phase':'before_count' if now()<START else 'counting' if collecting else 'archive','candidates':len(ROSTER),'collectors':running,'collection':COLLECTION.copy(),'preflight':dict(PREFLIGHT),'directory':dict(DIRECTORY)})
   if u.path=='/api/latest':
    latest()
    with CACHE_LOCK:raw,compressed=LATEST_CACHE['json'],LATEST_CACHE['gzip']
