@@ -16,9 +16,9 @@ class CollectorTests(unittest.TestCase):
   html=(s.ROOT/'index.html').read_text()
   self.assertIn('src="/party-emblems.js?v=64e7d4799588"',html)
   self.assertIn("typeof PARTY_EMBLEMS==='undefined'?{}:PARTY_EMBLEMS",html)
- def test_three_election_history_aggregates(self):
+ def test_four_election_history_aggregates(self):
   html=(s.ROOT/'index.html').read_text()
-  expected={2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
+  expected={2014:{'mayor':[84,12261784,22],'council':[1600,12178571,907],'town':[490,3408365,204]},2018:{'mayor':[93,12506833,22],'council':[1751,12381100,912],'town':[542,3349762,204]},2022:{'mayor':[94,11490975,22],'council':[1677,11408183,910],'town':[509,3131910,204]}}
   for year,categories in expected.items():
    data=json.loads(html.split('const history'+str(year)+'=',1)[1].splitlines()[0].removesuffix(';'))
    for category,totals in categories.items():
@@ -27,12 +27,18 @@ class CollectorTests(unittest.TestCase):
     self.assertEqual(len(scopes)-1,17 if category=='town' else 22)
     for party,values in scopes[''].items():
      self.assertEqual([sum(county.get(party,[0,0,0])[i] for key,county in scopes.items() if key) for i in range(3)],values)
-  for id in ('partyHistoryCharts','partyHistoryGraphs','partyHistoryLimit','partyHistoryMetric'):
+  self.assertIn('2014 / 2018 / 2022 / 2026',html)
+  self.assertIn('historical(first,firstTotal,2014)',html)
+  self.assertNotIn('三届',html)
+  first=json.loads(html.split('const history2014=',1)[1].splitlines()[0].removesuffix(';'))
+  for category in first.values():
+   self.assertNotIn('台湾民众党',category[''])
+  for id in ('partyHistoryCharts','partyHistoryGraphs','partyHistoryLimit','partyHistoryMetric','historyPalette2014'):
    self.assertEqual(html.count('id="'+id+'"'),1)
- def test_three_election_seat_geography(self):
+ def test_four_election_seat_geography(self):
   html=(s.ROOT/'index.html').read_text()
   data=json.loads(html.split('const historySeatWinners=',1)[1].splitlines()[0].removesuffix(';'))
-  for year in ('2018','2022'):
+  for year in ('2014','2018','2022'):
    for category,size in (('mayor',22),('town',204)):
     winners=data[year][category]
     self.assertEqual(len(winners),size)
