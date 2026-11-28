@@ -953,8 +953,14 @@ def poll_newtalk():
    n=sum(save('newtalk',k,v)!='stale' for k,v in rows.items())
    hint=doc['result']['meta'].get('recommendedPollSeconds')
    if type(hint)==int and hint>0:delay=max(60,hint)
-   MEDIA_DIAG['newtalk']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'url':NEWTALK_FEED}
-   STATE['newtalk']={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished'}
+   # A publisher-marked stale snapshot must not refresh our last-good data.
+   # Report a degraded state even when the underlying HTTP request succeeds.
+   health_counts={}
+   for c in doc['result']['cities']:
+    tag=str(c.get('contestStatus'))+' / '+str(c.get('health'))+' / stale='+str(c.get('isStale'))
+    health_counts[tag]=health_counts.get(tag,0)+1
+   MEDIA_DIAG['newtalk']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'publisher_health':health_counts,'url':NEWTALK_FEED}
+   STATE['newtalk']={'state':'ok' if n else 'degraded','message':f'本轮 {n} 个县市有效回报' if n else '上游暂无有效新快照，保留最后通过校验的票数','checked_at':checked,'provenance':'cec_republished'}
   except Exception as e:
    if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None))
    MEDIA_DIAG['newtalk']={'checked_at':checked,'state':'error','error':str(e)[:150],'url':NEWTALK_FEED}
@@ -1033,6 +1039,12 @@ def latest_uncached():
   with WORKER_LOCK:
    worker=dict(WORKER_STATUS.get(sid if sid in ('kaivote','pts') else 'mayor' if sid=='cec' else 'media:'+sid,{}))
   x['sync']={'last_validated_at':latest_check,'last_published_at':max(source_times,default=None),'worker':worker,'validated_regions':len(own)}
+ # Expose diagnostics without treating an HTTP response as a fresh tally.
+ for sid,x in result.items():
+  if sid=='cec':continue
+  diag=x.get('diagnostic',{})
+  if diag.get('errors',{}).get('HTTP 429') and not diag.get('valid'):
+   x.update(state='degraded',message='上游限流，保留最后有效票数')
  result['cec']['upstream_cooldown_seconds']=int(upstream_delay())
  for sid in ('cec','kaivote','udn'):
   result[sid]['mayor_town_coverage']={'configured':len(MAYOR_TOWNS),'unmatched':len(MAYOR_TOWN_UNMATCHED),'validated':sum(s==sid and d in MAYOR_TOWNS for s,d,_ in items)}
