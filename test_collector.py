@@ -52,4 +52,11 @@ class CollectorTests(unittest.TestCase):
   with s.connect() as db:
    self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-check'").fetchone()[0],1)
    self.assertEqual(db.execute("SELECT stamp FROM checks WHERE district='test-check'").fetchone()[0],payload['as_of'])
+ def test_stale_after_unchanged_observation(self):
+  base={'as_of':'2026-11-28T16:01:00+08:00','sent':1,'total':3,'rows':{'a':100}}
+  s.save('cec','test-stale',base)
+  s.save('cec','test-stale',{**base,'as_of':'2026-11-28T16:03:00+08:00'})
+  s.save('cec','test-stale',{**base,'as_of':'2026-11-28T16:02:00+08:00','rows':{'a':90}})
+  with s.connect() as db:
+   self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-stale'").fetchone()[0],1)
 if __name__=='__main__':unittest.main()

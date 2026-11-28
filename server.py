@@ -115,7 +115,8 @@ def save(source,district,p):
  digest=hashlib.sha256(json.dumps({k:p.get(k) for k in ('sent','total','rows','marks','marks_available')},sort_keys=True).encode()).hexdigest()
  with LOCK,connect() as db:
   prev=db.execute('SELECT stamp,digest FROM snapshots WHERE source=? AND district=? ORDER BY stamp DESC,rowid DESC LIMIT 1',(source,district)).fetchone()
-  if prev and prev[0]>p['as_of']:return
+  last_check=db.execute('SELECT stamp FROM checks WHERE source=? AND district=?',(source,district)).fetchone()
+  if (prev and prev[0]>p['as_of']) or (last_check and last_check[0]>p['as_of']):return
   checked=now().isoformat()
   db.execute('INSERT INTO checks VALUES(?,?,?,?) ON CONFLICT(source,district) DO UPDATE SET checked=excluded.checked,stamp=MAX(checks.stamp,excluded.stamp)',(source,district,checked,p['as_of']))
   if prev and prev[1]==digest:return
