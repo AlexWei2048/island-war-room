@@ -170,4 +170,12 @@ class CollectorTests(unittest.TestCase):
   s.save('kaivote',town,{'as_of':'2026-11-28T16:05:00+08:00','sent':1,'total':2,'rows':{'a':42}})
   self.assertEqual(s.mayor_town_latest('63000','kaivote')['data']['township:63000:63000010']['rows'],{'a':42})
   self.assertNotEqual(s.mayor_town_latest('63000')['data'].get('township:63000:63000010',{}).get('rows'),{'a':42})
+ def test_cec_2026_minute_precision(self):
+  g=[{'number':1,'name':'甲','id':'a','category':'mayor','cityDisplay':'屏东县'}]
+  page='<b>屏東縣 縣長選舉 候選人得票數</b><p>已送投票所數/總投票所數: 1/740</p><table><tr><th>號次</th><th>姓名</th><th>性別</th><th>得票數</th><th>得票率%</th><th>推薦之政黨</th></tr><tr><td>1</td><td>甲</td><td>男</td><td>123</td><td>100.00</td><td>無黨籍</td></tr></table><p>資料更新時間: 11/28 16:04 (每分鐘更新)</p>'
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   result=s.cec_parse(page,g)
+   self.assertEqual(result['as_of'],'2026-11-28T16:04:00+08:00')
+   self.assertEqual(result['rows'],{'a':123})
+   with self.assertRaises(ValueError):s.cec_parse(page.replace('1/740','0/740'),g)
 if __name__=='__main__':unittest.main()

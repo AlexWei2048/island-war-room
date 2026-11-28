@@ -99,6 +99,7 @@ def number(x):
 def stamp(s):
  if not s:raise ValueError('缺失来源时间')
  s=re.sub(r'\s+',' ',str(s)).strip()
+ if re.fullmatch(r'(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}',s):s+=':00'
  if re.fullmatch(r'\d{1,2}[-/]\d{1,2} \d{1,2}:\d{2}:\d{2}',s):s='2026/'+s.replace('-','/')
  try:dt=datetime.datetime.fromisoformat(s.replace('Z','+00:00'))
  except ValueError:dt=datetime.datetime.strptime(s,'%Y/%m/%d %H:%M:%S')
@@ -203,7 +204,7 @@ def cec_parse(body,group):
    if not city or city not in title or not any(x in title for x in ('市長選舉','县長選舉')) or '候選人' not in raw or expected_town not in raw:raise ValueError('县市长乡镇计票页面地区/类别不符')
  elif group[0].get('category') in ('mayor-town','town'):raise ValueError('乡镇计票页面缺少标题')
 
- mt=re.search(r'(?:資料更新時間|最後更新時間|更新時間|資料時間)\s*[:：]?\s*((?:(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2})[ T]+\d{1,2}:\d{2}:\d{2}(?:\+08:00)?)',txt)
+ mt=re.search(r'(?:資料更新時間|最後更新時間|更新時間|資料時間)\s*[:：]?\s*((?:(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2})[ T]+\d{1,2}:\d{2}(?::\d{2})?(?:\+08:00)?)',txt)
  if not mt:raise ValueError('没有来源更新时间')
  dt=stamp(mt.group(1))
  m=re.search(r'已送[^0-9]{0,40}([0-9,]+)\s*/\s*([0-9,]+)',txt)
@@ -284,10 +285,11 @@ def collect_category(category):
    if category=='town' and district not in TOWN_PAGES:
     original=TOWN_PROBE_PAGES.get(district,page)
     prefix='D2' if district.split(':')[1] in ('63000','65000','68000','66000','67000','64000') else 'D1'
-    options=list(dict.fromkeys([original.replace('TD/',prefix+'/',1),original,original.replace('TD/',('D1' if prefix=='D2' else 'D2')+'/',1)]))
+    options=list(dict.fromkeys([original,original.replace('TD/',prefix+'/',1),original.replace('TD/',('D1' if prefix=='D2' else 'D2')+'/',1)]))
     page=TOWN_WORKING.get(district) or options[TOWN_PATH_TRIES.get(district,0)%len(options)]
     TOWN_PATH_TRIES[district]=TOWN_PATH_TRIES.get(district,0)+1
    body=fetch(SOURCES['cec']['url']+page)
+   if category=='town' and '資料更新時間' in body and '候選人得票數' in body:TOWN_WORKING[district]=page
    data=cec_parse(body,g)
    if category=='town':TOWN_WORKING[district]=page
    outcome=save('cec',district,data)
@@ -459,10 +461,11 @@ def kaivote_parse(doc):
   walk(doc.get(field,{}))
  return out,bad
 def poll_kaivote():
- etag=None
+ etag=None;last_full=0
  while now()<END:
   try:
-   req=urllib.request.Request(SOURCES['kaivote']['url'],headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json',**({'If-None-Match':etag} if etag else {})})
+   if time.monotonic()-last_full>=60:etag=None;last_full=time.monotonic()
+   req=urllib.request.Request(SOURCES['kaivote']['url'],headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json','Cache-Control':'no-cache',**({'If-None-Match':etag} if etag else {})})
    with urllib.request.urlopen(req,timeout=12) as res:
     if urlsplit(res.geturl()).hostname not in ('kaivote.com','www.kaivote.com'):raise ValueError('非开票网域名')
     raw=res.read(12_000_001)
