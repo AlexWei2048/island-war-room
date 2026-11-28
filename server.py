@@ -550,28 +550,100 @@ def pts_parse(doc):
    bad+=1
    if bad==1:print('PTS rejected sample',str(e),json.dumps(media.json_shape(c),ensure_ascii=False)[:1800],flush=True)
  return out,bad
+PTS_PAGE='https://news.pts.org.tw/projects/2026-election/election/'
+PTS_API='https://news.pts.org.tw/projects/2026-election/api/public/election/2026/'
+def pts_get(url):
+ if urlsplit(url).scheme!='https' or urlsplit(url).hostname!='news.pts.org.tw':raise ValueError('非公视域名')
+ req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html,application/javascript'})
+ with urllib.request.urlopen(req,timeout=12) as res:
+  if urlsplit(res.geturl()).hostname!='news.pts.org.tw':raise ValueError('非公视域名')
+  raw=res.read(3_000_001)
+  if len(raw)>3_000_000:raise ValueError('响应过大')
+ return raw.decode('utf-8-sig')
+def pts_discover():
+ body=pts_get(PTS_PAGE);parser=media.Assets();parser.feed(body)
+ scripts=[urljoin(PTS_PAGE,u) for u in parser.urls if re.search(r'\.js(?:\?|$)',u) and urlsplit(urljoin(PTS_PAGE,u)).hostname=='news.pts.org.tw']
+ candidates=set();contexts=[]
+ for url,raw in [(PTS_PAGE,body)]+[(u,pts_get(u)) for u in list(dict.fromkeys(scripts))[:12]]:
+  for m in re.finditer(r'(?i)/api/public/election|council(?:or|s|ors)?(?:[/?"\x27]|District)|(?:district|county)[^"\x27\s]{0,40}\.json',raw):
+   if len(contexts)<24:contexts.append({'url':url,'text':raw[max(0,m.start()-100):m.end()+150]})
+  for m in re.finditer(r'(?i)(?:https://news\.pts\.org\.tw)?(?:/projects/2026-election)?/api/public/election/(?:2026/)?[a-z][a-z0-9_-]*',raw):
+   u=m[0]
+   if re.search(r'council|district',u,re.I):
+    candidates.add(PTS_API+u.rstrip('/').split('/')[-1])
+ print('PTS DISCOVERY',json.dumps({'scripts':scripts,'contexts':contexts,'candidates':sorted(candidates)},ensure_ascii=False)[:18000],flush=True)
+ return candidates
+def pts_council_parse(doc):
+ # Same documented PTS election feed conventions; only accept explicit
+ # county and district identifiers and full candidate rows.
+ ts=stamp(doc.get('record_time'))
+ counties=doc.get('counties')
+ if not isinstance(counties,list):raise ValueError('议员县市集合无效')
+ out={};seen=set();bad={}
+ for c in counties:
+  code=str(c.get('county',''))
+  districts=c.get('districts')
+  if not isinstance(districts,list):continue
+  for d in districts:
+   try:
+    district=d.get('district') or d.get('district_no') or d.get('district_code') or d.get('elect_dist')
+    if district is None:raise ValueError('缺少选区代码')
+    key='council:'+code+':'+str(number(district)).zfill(2)
+    g=GROUP[key]
+    if key in seen:out.pop(key,None);raise ValueError('重复选区')
+    seen.add(key)
+    sent,total=number(d['tbox_rcv']),number(d['tbox_tot'])
+    if not 0<sent<=total:raise ValueError('尚无有效回报')
+    votes=media_mayor_rows(g,[{'no':x['cand_no'],'name':x.get('cand_name') or x.get('name'),'votes':x['tks']} for x in d['candidates']],'no','name','votes')
+    out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished'}
+   except (ValueError,TypeError,KeyError,AttributeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
 def poll_pts():
+ council_url=None;next_discovery=0
  while now()<END:
-  delay=60
+  delay=60;counts={};bad={};checked=now().isoformat()
   try:
-   req=urllib.request.Request(SOURCES['pts']['url'],headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json','Cache-Control':'no-cache'})
-   with urllib.request.urlopen(req,timeout=12) as res:
-    if urlsplit(res.geturl()).hostname!='news.pts.org.tw':raise ValueError('非公视域名')
-    raw=res.read(3_000_001)
-    if len(raw)>3_000_000:raise ValueError('响应过大')
-   doc=json.loads(raw)
-   try:rows,bad=pts_parse(doc)
-   except (ValueError,TypeError,KeyError):
-    print('PTS envelope',json.dumps(media.json_shape(doc),ensure_ascii=False)[:4000],flush=True);raise
-   n=sum(save('pts',k,v)!='stale' for k,v in rows.items())
-   checked=now().isoformat()
-   MEDIA_DIAG['pts']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'record_time':doc.get('record_time')}
-   STATE['pts']={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished'}
+   doc=json.loads(pts_get(SOURCES['pts']['url']))
+   rows,rejected=pts_parse(doc)
+   counts['mayor']=sum(save('pts',k,v)!='stale' for k,v in rows.items());bad['mayor']=rejected
+   MEDIA_DIAG['pts']={'checked_at':checked,'state':'validated' if counts['mayor'] else 'no_valid_rows','valid':counts['mayor'],'rejected':rejected,'record_time':doc.get('record_time')}
+   STATE['pts']={'state':'ok' if counts['mayor'] else 'waiting','message':f'本轮 {counts["mayor"]} 个县市有效回报','checked_at':checked,'provenance':'cec_republished'}
    print('PTS',json.dumps(MEDIA_DIAG['pts'],ensure_ascii=False),flush=True)
   except Exception as e:
    STATE['pts']={**STATE['pts'],'state':'degraded','message':'公视接口等待有效回报或校验异常'}
    print('PTS error',type(e).__name__,str(e)[:140],flush=True)
-   if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
+   if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
+    time.sleep(retry_delay(e.headers.get('Retry-After') if e.headers else None));continue
+  try:
+   if not council_url and time.monotonic()>=next_discovery:
+    next_discovery=time.monotonic()+600
+    candidates=set()
+    try:candidates=pts_discover()
+    except Exception as e:print('PTS DISCOVERY error',str(e)[:180],flush=True)
+    # Read-only probes; only a verified full response may be activated.
+    candidates.update(PTS_API+x for x in ('councilors','councils','council'))
+    for url in sorted(candidates)[:6]:
+     try:
+      doc=json.loads(pts_get(url))
+      print('PTS COUNCIL PROBE',url,json.dumps(media.json_shape(doc),ensure_ascii=False)[:9000],flush=True)
+      rows,rejected=pts_council_parse(doc)
+      if rows:
+       council_url=url
+       counts['council']=sum(save('pts',k,v)!='stale' for k,v in rows.items());bad['council']=rejected;break
+     except Exception as e:
+      print('PTS COUNCIL PROBE error',url,str(e)[:120],flush=True)
+      if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):
+       delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None));break
+   elif council_url:
+    doc=json.loads(pts_get(council_url));rows,rejected=pts_council_parse(doc)
+    counts['council']=sum(save('pts',k,v)!='stale' for k,v in rows.items());bad['council']=rejected
+  except Exception as e:
+   print('PTS COUNCIL error',str(e)[:160],flush=True)
+   if isinstance(e,urllib.error.HTTPError) and e.code in (403,429,503):delay=max(delay,retry_delay(e.headers.get('Retry-After') if e.headers else None))
+  if counts.get('council'):
+   MEDIA_DIAG['pts'].update(state='validated',valid=sum(counts.values()),categories=counts,council_url=council_url)
+   STATE['pts'].update(state='ok',message=f'本轮县市长 {counts.get("mayor",0)}、议员 {counts["council"]} 个有效地区')
+  print('PTS SYNC',json.dumps({'counts':counts,'rejected':bad,'council_url':council_url},ensure_ascii=False),flush=True)
   time.sleep(delay)
 EBC_FEED='https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'
 LTN_CHANNELS={'setn':'SET','tvbs':'TVBS','ltn':'CEC'}
