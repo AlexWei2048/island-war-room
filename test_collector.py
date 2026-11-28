@@ -156,6 +156,18 @@ class CollectorTests(unittest.TestCase):
  def test_kaivote_reject_prior_and_replay(self):
   self.assertEqual(s.kaivote_parse({'schema':2,'stage':'prior','generatedAt':None}),({},{}))
   with self.assertRaises(ValueError):s.kaivote_parse({'schema':2,'stage':'replay','generatedAt':'2026-11-28T16:05:00+08:00'})
+ def test_all_county_mayor_town_payload(self):
+  result=s.mayor_town_latest('all','cec')
+  self.assertEqual(result['configured'],len(s.MAYOR_TOWNS))
+  self.assertEqual(result['county'],'all')
+  for key in list(s.MAYOR_TOWNS)[:2]:
+   g=s.MAYOR_TOWNS[key][0]
+   p={'as_of':'2026-11-28T16:05:00+08:00','sent':1,'total':2,'rows':{g['id']:123}}
+   s.save('udn',key,p)
+   item=s.mayor_town_latest('all','udn')['data'][g['mapId']]
+   self.assertEqual(item['parent_district'],g['parentDistrict'])
+   self.assertEqual(item['rows'],p['rows'])
+   self.assertEqual(item,s.mayor_town_latest(g['parentDistrict'].split(':')[1],'udn')['data'][g['mapId']])
  def test_kaivote_full_roster_and_source_isolation(self):
   key='mayor:63000';g=s.GROUP[key]
   candidates=[{'number':r['number'],'name':r.get('nameOriginal',r['name']),'votes':100} for r in g]
