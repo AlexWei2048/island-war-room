@@ -59,7 +59,9 @@ def inspect_public(sid):
    except ValueError:
     if sid=='ebc' and 'vote2026.json' in u:item['raw_sample']=b[:4500];item['raw_tail']=b[-500:]
     parser=Assets();parser.feed(b)
-    if sid=='ltn' and parser.script_data:item['script_data']=parser.script_data[:12]
+    if sid in ('ltn','udn') and parser.script_data:item['script_data']=parser.script_data[:12]
+    if sid=='udn':
+     item['data_hints']=[line.strip()[:500] for line in b.splitlines() if re.search(r'(?i)(?:data-(?:api|url|endpoint)|\.json|vote2026.*(?:api|result|data))',line)][:18]
     for v in parser.urls:
      try:
       x=urljoin(u,v);a=urlsplit(x)
@@ -80,6 +82,8 @@ def inspect_public(sid):
     links.update(hints(sid,LANDING[sid],b))
     candidates=[line.strip()[:450] for line in b.splitlines() if re.search(r'(?i)\bfetch\s*\(|\bajax\s*\(|getJSON|\.json\b|(?:api|url|endpoint|dataPath|baseUrl)\s*[:=]|https?://|XMLHttpRequest',line)]
     item['request_expressions']=candidates[:15]
+    if sid=='udn':
+     item['request_context']=[b[max(0,m.start()-100):m.end()+180] for m in re.finditer(r'(?i)fetch\s*\(|\.json|https?://|XMLHttpRequest',b)][:30]
     if sid=='ltn' and 'realtime-tv.js' in u:item['tv_script']=b[:8500]
     if sid=='ltn' and 'realtime-mayor.js' in u:item['mayor_script']=b[:7000]
     for raw in re.findall(r'''["']([^"'<> \t\r\n]{1,200}\.json(?:\?[^"'<> \t\r\n]{0,100})?)["']''',b):
