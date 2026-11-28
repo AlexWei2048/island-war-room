@@ -178,4 +178,13 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(result['as_of'],'2026-11-28T16:04:00+08:00')
    self.assertEqual(result['rows'],{'a':123})
    with self.assertRaises(ValueError):s.cec_parse(page.replace('1/740','0/740'),g)
+ def test_pts_feed(self):
+  g=s.MAYORS['mayor:63000']
+  doc={'record_time':'2026-11-28T16:05:00+08:00','counties':[{'county':'63000','tbox_rcv':1,'tbox_tot':2,'candidates':[{'cand_no':r['number'],'tks':123} for r in g]}]}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   self.assertEqual(set(s.pts_parse(doc)[0]['mayor:63000']['rows']),{r['id'] for r in g})
+   doc['counties'][0]['candidates'].pop()
+   self.assertFalse(s.pts_parse(doc)[0])
+   doc['record_time']='2026-11-18T16:05:00+08:00'
+   with self.assertRaises(ValueError):s.pts_parse(doc)
 if __name__=='__main__':unittest.main()

@@ -60,6 +60,7 @@ print('CEC town historical-format probe paths',len(TOWN_PROBE_PAGES),flush=True)
 SOURCES={
 'cec':{'name':'中选会','url':CEC_BASE,'kind':'官方计票','interval':60},
 'kaivote':{'name':'开票网（kaivote）','url':'https://kaivote.com/api/results','kind':'中选会数据转引','interval':30},
+'pts':{'name':'公视（中选会转引）','url':'https://news.pts.org.tw/projects/2026-election/api/public/election/2026/mayors','kind':'中选会数据转引','interval':60},
 'udn':{'name':'联合新闻网','url':'https://udn.com/vote2026/open','kind':'媒体'},
 'ltn':{'name':'自由时报','url':'https://election.ltn.com.tw/2026/','kind':'媒体'},
 'cna':{'name':'中央社','url':'https://www.cna.com.tw/topic/newstopic/5144.aspx','kind':'媒体'},
@@ -498,6 +499,56 @@ def poll_kaivote():
    MEDIA_DIAG['kaivote']={'checked_at':now().isoformat(),'state':'error','error':type(e).__name__,'message':str(e)[:100]}
    print('KAIVOTE error',type(e).__name__,str(e)[:100],flush=True)
   time.sleep(30 if now()>=START else min(60,max(1,(START-now()).total_seconds())))
+def pts_parse(doc):
+ # PTS 2026 public results feed: county code + official candidate ballot number.
+ # Reject stale test snapshots and incomplete rosters; no synthetic zero filling.
+ ts=stamp(doc.get('record_time'))
+ counties=doc.get('counties')
+ if not isinstance(counties,list):raise ValueError('县市集合无效')
+ out={};seen=set();bad=0
+ for c in counties:
+  try:
+   key='mayor:'+str(c['county'])
+   if key not in MAYORS:raise ValueError('县市代码不符')
+   if key in seen:out.pop(key,None);raise ValueError('重复县市')
+   seen.add(key)
+   group=MAYORS[key];expected={r['number']:r for r in group}
+   sent,total=number(c['tbox_rcv']),number(c['tbox_tot'])
+   if not 0<sent<=total:raise ValueError('尚无有效回报')
+   votes={}
+   for cand in c['candidates']:
+    no=number(cand['cand_no']);r=expected.get(no)
+    if not r or r['id'] in votes:raise ValueError('候选人号次不符')
+    name=cand.get('cand_name') or cand.get('name')
+    if name is not None and norm(name)!=norm(r.get('nameOriginal',r['name'])):raise ValueError('候选人姓名不符')
+    votes[r['id']]=number(cand['tks'])
+   if set(votes)!={r['id'] for r in group}:raise ValueError('候选人名单不完整')
+   out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'cec_republished'}
+  except (ValueError,TypeError,KeyError):bad+=1
+ return out,bad
+def poll_pts():
+ while now()<END:
+  delay=60
+  try:
+   req=urllib.request.Request(SOURCES['pts']['url'],headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json','Cache-Control':'no-cache'})
+   with urllib.request.urlopen(req,timeout=12) as res:
+    if urlsplit(res.geturl()).hostname!='news.pts.org.tw':raise ValueError('非公视域名')
+    raw=res.read(3_000_001)
+    if len(raw)>3_000_000:raise ValueError('响应过大')
+   doc=json.loads(raw)
+   try:rows,bad=pts_parse(doc)
+   except (ValueError,TypeError,KeyError):
+    print('PTS envelope',json.dumps(media.json_shape(doc),ensure_ascii=False)[:4000],flush=True);raise
+   n=sum(save('pts',k,v)!='stale' for k,v in rows.items())
+   checked=now().isoformat()
+   MEDIA_DIAG['pts']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'rejected':bad,'record_time':doc.get('record_time')}
+   STATE['pts']={'state':'ok' if n else 'waiting','message':f'本轮 {n} 个县市有效回报','checked_at':checked,'provenance':'cec_republished'}
+   print('PTS',json.dumps(MEDIA_DIAG['pts'],ensure_ascii=False),flush=True)
+  except Exception as e:
+   STATE['pts']={**STATE['pts'],'state':'degraded','message':'公视接口等待有效回报或校验异常'}
+   print('PTS error',type(e).__name__,str(e)[:140],flush=True)
+   if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
+  time.sleep(delay)
 def poll_media(sid):
  # Separate per-source worker: a failed media connection never blocks CEC.
  next_probe=0;failures=0
@@ -629,6 +680,7 @@ ROSTER_PUBLIC=json.dumps([{k:v for k,v in row.items() if not k.endswith('Origina
 if __name__=='__main__':
  threading.Thread(target=preflight,daemon=True).start()
  th=threading.Thread(target=poll_kaivote,daemon=True);THREADS['kaivote']=th;th.start()
+ th=threading.Thread(target=poll_pts,daemon=True);THREADS['pts']=th;th.start()
  for sid in media.HOSTS:
   th=threading.Thread(target=poll_media,args=(sid,),daemon=True)
   THREADS['media:'+sid]=th;th.start()
