@@ -258,4 +258,18 @@ class CollectorTests(unittest.TestCase):
   s.save('voco','test-upstream',{**p,'as_of':'2026-11-28T16:06:00+08:00','upstream':'EBC'})
   with s.connect() as db:
    self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE district='test-upstream'").fetchone()[0],2)
+ def test_newtalk_verified_current_snapshot(self):
+  g=s.MAYORS['mayor:63000']
+  c={'areaCode':'63000','areaName':'台北市','contestCode':'mayor-63000','contestStatus':'running','health':'healthy','isStale':False,'snapshotId':123,'sourceUpdatedAt':'2026-11-28T16:05:00+08:00','summary':{'candidateCount':len(g)},'options':[{'optionType':'candidate','ballotNumber':r['number'],'candidateName':r.get('nameOriginal',r['name']),'votes':100} for r in g]}
+  doc={'status':True,'result':{'meta':{'eventCode':'2026-local','eventStatus':'running'},'cities':[c]}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,_=s.newtalk_parse(doc)
+   self.assertEqual(rows['mayor:63000']['provenance'],'cec_republished')
+   self.assertEqual(len(rows['mayor:63000']['rows']),len(g))
+   c['isStale']=True
+   self.assertFalse(s.newtalk_parse(doc)[0])
+   c['isStale']=False;c['options'].pop()
+   self.assertFalse(s.newtalk_parse(doc)[0])
+   doc['result']['meta']['eventStatus']='default'
+   with self.assertRaises(ValueError):s.newtalk_parse(doc)
 if __name__=='__main__':unittest.main()
