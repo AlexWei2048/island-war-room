@@ -230,7 +230,7 @@ def cec_parse(body,group):
     try:no=number(tr[ix[0]])
     except ValueError:continue
     r=expected.get(no)
-    if not r or norm(tr[ix[1]])!=norm(r.get('nameOriginal',r['name'])) or no in found:raise ValueError('候选人号次/姓名不符')
+    if not r or candidate_name_token(tr[ix[1]])!=candidate_name_token(r.get('nameOriginal',r['name'])) or no in found:raise ValueError('候选人号次/姓名不符')
     found[no]=number(tr[ix[2]])
     if mi is not None and norm(tr[mi]):marks[expected[no]['id']]=norm(tr[mi])
    break
@@ -272,11 +272,16 @@ CEC_SAMPLE_AT={}
 TOWN_WORKING={}
 TOWN_PATH_TRIES={}
 def cec_sample(category,district,body,error):
- if time.monotonic()-CEC_SAMPLE_AT.get(category,-1000)<90:return
- CEC_SAMPLE_AT[category]=time.monotonic()
+ # Do not let routine no-return samples hide genuine roster mismatches.
+ sample_key=(category,district,'roster') if '姓名不符' in str(error) or '名单未完整匹配' in str(error) else category
+ if time.monotonic()-CEC_SAMPLE_AT.get(sample_key,-1000)<(300 if isinstance(sample_key,tuple) else 90):return
+ CEC_SAMPLE_AT[sample_key]=time.monotonic()
  p=Tables();p.feed(body)
  txt=re.sub(r'\s+',' ',' '.join(p.all)).strip()
  print('CEC sample',json.dumps({'category':category,'district':district,'error':str(error),'bytes':len(body),'text':txt[:1800],'tail':txt[-700:],'headers':[tab[0] for tab in p.tables if tab][:5]},ensure_ascii=False),flush=True)
+ if isinstance(sample_key,tuple):
+  group=GROUP.get(district) or MAYOR_TOWNS.get(district) or []
+  print('CEC roster mismatch',json.dumps({'district':district,'expected':[[r['number'],r.get('nameOriginal',r['name'])] for r in group],'observed':[[row[0],row[1]] for tab in p.tables for row in tab if len(row)>=3 and re.fullmatch(r'\\d+',str(row[0]).strip())]},ensure_ascii=False)[:5000],flush=True)
 def collect_category(category):
  items=list(MAYOR_TOWNS.items()) if category=='mayor-town' else [(k,g) for k,g in GROUP.items() if g[0]['category']==category and g[0].get('page')]
  if category=='town':
