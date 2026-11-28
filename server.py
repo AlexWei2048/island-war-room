@@ -1449,16 +1449,17 @@ def latest():
   return LATEST_CACHE['payload']
 def mayor_town_latest(county,source='cec'):
  parent='mayor:'+county
- keys={k:g for k,g in MAYOR_TOWNS.items() if g[0]['parentDistrict']==parent}
- if parent not in MAYORS:raise ValueError('unknown county')
+ keys=MAYOR_TOWNS if county=='all' else {k:g for k,g in MAYOR_TOWNS.items() if g[0]['parentDistrict']==parent}
+ if county!='all' and parent not in MAYORS:raise ValueError('unknown county')
+ pattern='mayor-town:%' if county=='all' else 'mayor-town:'+county+':%'
  with connect() as db:
-  rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source=? AND district LIKE ? GROUP BY district) a ON s.rowid=a.id",(source,'mayor-town:'+county+':%')).fetchall()
-  checks={d:(c,s) for d,c,s in db.execute("SELECT district,checked,stamp FROM checks WHERE source=? AND district LIKE ?",(source,'mayor-town:'+county+':%'))}
+  rows=db.execute("SELECT s.district,s.payload FROM snapshots s JOIN (SELECT district,MAX(rowid) id FROM snapshots WHERE source=? AND district LIKE ? GROUP BY district) a ON s.rowid=a.id",(source,pattern)).fetchall()
+  checks={d:(c,s) for d,c,s in db.execute("SELECT district,checked,stamp FROM checks WHERE source=? AND district LIKE ?",(source,pattern))}
  out={}
  for key,body in rows:
   if key not in keys:continue
   item=json.loads(body);g=keys[key][0]
-  item.update(name=g['townDisplay'],map_id=g['mapId'],parent_district=parent)
+  item.update(name=g['townDisplay'],map_id=g['mapId'],parent_district=g['parentDistrict'])
   if key in checks:item['checked_at'],item['source_updated_at']=checks[key]
   # No local mayor winner status: these are geographical subdivisions only.
   item.pop('marks',None);item.pop('marks_available',None)
@@ -1489,7 +1490,7 @@ class Handler(BaseHTTPRequestHandler):
   if u.path=='/api/roster':return self.reply(ROSTER_PUBLIC,cache='public, max-age=300')
   if u.path=='/api/mayor-towns':
    county=q.get('county',[''])[0]
-   if not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS:return self.reply({'error':'invalid county'},status=400)
+   if county!='all' and (not re.fullmatch(r'\d{5}',county) or 'mayor:'+county not in MAYORS):return self.reply({'error':'invalid county'},status=400)
    source=q.get('source',['cec'])[0]
    if source not in ('cec','kaivote','udn'):return self.reply({'error':'invalid source'},status=400)
    return self.reply(mayor_town_latest(county,source))
