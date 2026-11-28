@@ -1,4 +1,4 @@
-"""Island War Room: source-specific, fail-closed election count collector."""
+"""Island Decision Desk: source-specific, fail-closed election count collector."""
 import os,json,re,time,sqlite3,threading,datetime,urllib.request,urllib.error,unicodedata,hashlib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -94,7 +94,7 @@ def cec_parse(body,group):
  if set(found)!=set(expected):raise ValueError('候选人名单未完整匹配')
  return {'as_of':dt,'sent':sent,'total':total,'rows':{expected[n]['id']:v for n,v in found.items()}}
 def fetch(url):
- req=urllib.request.Request(url,headers={'User-Agent':'IslandWarRoom/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
+ req=urllib.request.Request(url,headers={'User-Agent':'IslandDecisionDesk/1.0 (public election results; low-frequency polling)','Accept':'application/json,text/html'})
  with urllib.request.urlopen(req,timeout=10) as r:
   b=r.read(4_000_001)
   if len(b)>4_000_000:raise ValueError('响应过大')
