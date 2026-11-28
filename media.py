@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
+PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://imgcdn.cna.com.tw/embed/2026election/live-r99.html?city=0&v=171'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}

@@ -212,4 +212,13 @@ class CollectorTests(unittest.TestCase):
    self.assertEqual(rows['mayor:63000']['time_basis'],'observed')
    doc['tpc']['station']['active']=0
    self.assertFalse(s.udn_parse(doc,'2026-11-28T16:05:00+08:00')[0])
+ def test_voco_mixed_source_and_council(self):
+  g=s.MAYORS['mayor:63000']
+  doc={'part':'mayors','stage':'live','stale':False,'updatedAt':'2026-11-28T08:05:00Z','counties':{'63000':{'s':{'reported':0,'total':0},'c':{str(r['number']):123 for r in g}}},'names':{'63000':{str(r['number']):r.get('nameOriginal',r['name']) for r in g}},'src':{'63000':'TVBS'}}
+  with patch.object(s,'now',return_value=datetime.datetime(2026,11,28,16,6,tzinfo=s.TZ)):
+   rows,_=s.voco_parse(doc,'mayors')
+   self.assertEqual(rows['mayor:63000']['upstream'],'TVBS')
+   self.assertIsNone(rows['mayor:63000']['sent'])
+   doc['stale']=True
+   with self.assertRaises(ValueError):s.voco_parse(doc,'mayors')
 if __name__=='__main__':unittest.main()

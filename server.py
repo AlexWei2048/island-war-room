@@ -72,7 +72,7 @@ SOURCES={
 'cts':{'name':'华视新闻','url':'https://news.cts.com.tw/','kind':'媒体'},
 'mirror':{'name':'镜新闻','url':'https://www.mnews.tw/','kind':'媒体'},
 'knews':{'name':'知新闻','url':'https://event.knews.com.tw/2026election','kind':'媒体'},
-'voco':{'name':'VOCO News','url':'https://news.vocofm.com/2026-election/','kind':'媒体'},
+'voco':{'name':'VOCO News','url':'https://news.vocofm.com/voco-election-data.php?p=mayors','kind':'综合报票','interval':30},
 'rti':{'name':'台湾国际广播电台','url':'https://election2026.rti.org.tw/results.html','kind':'媒体'},
 'gvm':{'name':'远见杂志','url':'https://event.gvm.com.tw/2026_rank/vote.html','kind':'媒体'}}
 STATE={s:{'state':'waiting' if 'interval' in x else 'unconfigured','message':'等待正式开票' if 'interval' in x else '尚未验证数字接口'} for s,x in SOURCES.items()}
@@ -703,7 +703,54 @@ def poll_udn():
    STATE['udn']={**STATE['udn'],'state':'degraded','message':'公开接口异常，保留有效票数'}
    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):delay=retry_delay(e.headers.get('Retry-After') if e.headers else None)
   time.sleep(delay)
+VOCO_BASE='https://news.vocofm.com/voco-election-data.php?p='
+def voco_parse(doc,part):
+ if doc.get('part')!=part or doc.get('stage') not in ('live','count','final','complete','completed') or doc.get('stale') is not False:raise ValueError('非有效开票数据')
+ ts=stamp(doc['updatedAt']);out={};bad={}
+ def store(key,g,cands,race,upstream):
+  votes=media_mayor_rows(g,cands,'no','name','votes')
+  sent=number(race['s']['reported']);total=number(race['s']['total'])
+  if total and not 0<=sent<=total:raise ValueError('回报进度不符')
+  if upstream=='CEC' and not 0<sent<=total and part=='council':raise ValueError('尚无有效回报')
+  if not total:sent=total=None
+  out[key]={'as_of':ts,'sent':sent,'total':total,'rows':votes,'marks':{},'marks_available':False,'provenance':'mixed' if part=='mayors' else 'cec_republished','upstream':upstream}
+ for county,entry in doc['counties'].items():
+  if part=='mayors':
+   try:
+    key='mayor:'+county;g=MAYORS[key];names=doc['names'][county];src=doc['src'][county]
+    if src not in ('CEC','TVBS','SET','EBC'):raise ValueError('未识别票数来源')
+    cands=[{'no':k,'name':names[k],'votes':val} for k,val in entry['c'].items()]
+    store(key,g,cands,entry,src)
+   except (ValueError,KeyError,TypeError) as e:bad[str(e)]=bad.get(str(e),0)+1
+  else:
+   for district,race in entry.items():
+    try:
+     matches=[(k,g) for k,g in GROUP.items() if g[0]['category']=='council' and k.split(':')[1]==county and k.split(':')[-1].isdigit() and int(k.split(':')[-1])==int(district)]
+     if len(matches)!=1:raise ValueError('选区不匹配')
+     key,g=matches[0]
+     cands=[{'no':c[0],'name':c[1],'votes':c[3]} for c in race['c']]
+     store(key,g,cands,race,'CEC')
+    except (ValueError,KeyError,TypeError,IndexError) as e:bad[str(e)]=bad.get(str(e),0)+1
+ return out,bad
+def poll_voco():
+ while now()<END:
+  delay=60;counts={};bad={};urls=[]
+  for part in ('mayors','council'):
+   try:
+    url=VOCO_BASE+part;doc=json.loads(media.get('voco',url))
+    rows,reject=voco_parse(doc,part)
+    counts[part]=sum(save('voco',k,v)!='stale' for k,v in rows.items());bad[part]=reject;urls.append(url)
+   except Exception as e:
+    bad[part]={'error':str(e)[:120]}
+    if isinstance(e,urllib.error.HTTPError) and e.code in (429,503):
+     delay=retry_delay(e.headers.get('Retry-After') if e.headers else None);break
+  n=sum(counts.values());checked=now().isoformat()
+  MEDIA_DIAG['voco']={'checked_at':checked,'state':'validated' if n else 'no_valid_rows','valid':n,'categories':counts,'rejected':bad,'url':VOCO_BASE+'mayors','urls':urls}
+  STATE['voco']={'state':'ok' if n else 'waiting','message':f'县市长 {counts.get("mayors",0)} · 议员 {counts.get("council",0)} 个有效地区','checked_at':checked,'provenance':'mixed'}
+  print('VOCO LIVE',json.dumps(MEDIA_DIAG['voco'],ensure_ascii=False),flush=True)
+  time.sleep(delay)
 def poll_media(sid):
+ if sid=='voco':return poll_voco()
  if sid=='udn':return poll_udn()
  if sid in ('ebc','setn','tvbs','ltn'):
   return poll_published_media(sid)

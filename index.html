@@ -605,7 +605,7 @@ function drawSourceMatrix(){
  if($('sourceOverview').innerHTML!==overview)$('sourceOverview').innerHTML=overview;
  const shown=sourceMatrixExpanded?main.concat(other):main;
  const html=shown.map(([k,x],index)=>{
-  const live=sourceCoverage(x),scope=SOURCE_SCOPE[k]||[0,0,0,0],kind=k==='cec'?'官方主源':['kaivote','pts','ltn'].includes(k)?'官方计票数据':'媒体报票';
+  const live=sourceCoverage(x),scope=SOURCE_SCOPE[k]||[0,0,0,0],kind=k==='cec'?'官方主源':['kaivote','pts','ltn'].includes(k)?'官方计票数据':k==='voco'?'综合报票（各县市来源可能不同）':'媒体报票';
   const cells=scope.map((v,i)=>{const q=sourceCellStatus(v,live[i]);return '<td><span class="source-cell matrix-'+q.cls+'" title="'+esc(q.title)+'" aria-label="'+esc(q.title)+'"><span class="'+(q.cls==='unknown'?'':'symbol')+'">'+q.text+'</span>'+(q.count?'<span>'+q.count+'</span>':'')+'</span></td>'}).join('');
   const status=sourceStatus(k,x),tone=live.some(Boolean)?(x.state==='ok'?'live':'error'):x.state==='degraded'||status.includes('受限')||status.includes('异常')?'error':k==='cec'||k==='kaivote'?'waiting':'';
   return '<tr data-source-row="'+esc(k)+'" class="'+(source===k?'selected ':'')+(sourceMatrixExpanded&&index===main.length?'source-other-start':'')+'"><td><button class="source-choice" data-source-choice="'+esc(k)+'" aria-pressed="'+String(source===k)+'"><span class="source-radio" aria-hidden="true"></span>'+esc(x.name)+'</button><span class="source-kind">'+esc(kind)+'</span>'+'</td>'+cells+'<td><span class="source-state '+tone+'">'+esc(status)+'</span></td><td class="source-url">'+sourceLinks(k,x)+'</td></tr>';
