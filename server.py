@@ -115,6 +115,24 @@ def collect_cec():
  first=next(iter(MAYORS.items()))
  if not one(first):return 0
  with ThreadPoolExecutor(max_workers=3) as ex:return 1+sum(ex.map(one,[x for x in MAYORS.items() if x[0]!=first[0]]))
+def collect_council():
+ council=[(k,g) for k,g in GROUP.items() if g[0]['category']=='council' and g[0].get('page')]
+ def one(item):
+  district,g=item
+  try:
+   data=cec_parse(fetch(SOURCES['cec']['url']+g[0]['page']),g);save('cec',district,data);return True
+  except Exception:return False
+ # Only start the larger collection once at least one official page has validated.
+ if not council:return 0
+ probes=council[::max(1,len(council)//4)][:4]
+ if not any(one(x) for x in probes):return 0
+ with ThreadPoolExecutor(max_workers=3) as ex:return sum(ex.map(one,council))
+def poll_council():
+ while now()<START:time.sleep(30)
+ while now()<datetime.datetime(2026,11,29,12,tzinfo=TZ):
+  try:collect_council()
+  except Exception:pass
+  time.sleep(90)
 def poll(source):
  while True:
   if now()<START:
@@ -156,4 +174,5 @@ class Handler(BaseHTTPRequestHandler):
   return self.reply({'error':'not found'},status=404)
 if __name__=='__main__':
  threading.Thread(target=poll,args=('cec',),daemon=True).start()
+ threading.Thread(target=poll_council,daemon=True).start()
  ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
