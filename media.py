@@ -41,7 +41,7 @@ def hints(sid,base,body):
   except ValueError:continue
  return sorted(out)[:20]
 # Candidate URLs are read-only probes, never activated without verification.
-PROBES={'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
+PROBES={'voco':['https://news.vocofm.com/voco-election-data.php?p=mayors','https://news.vocofm.com/voco-election-data.php?p=council'],'rti':['https://election2026.rti.org.tw/data/results.json'],'ebc':['https://2026vote.ebc.net.tw/vote','https://s3-ap-northeast-1.amazonaws.com/img.news.ebc.net.tw/vote2026/vote2026.json'],'ltn':['https://election.ltn.com.tw/2026/realtime'],'cna':['https://www.cna.com.tw/news/aipl/202611285003.aspx','https://www.cna.com.tw/project/20261128-election-live/api/city.json'],'cti':['https://ctinews.com/election/history'],'udn':['https://udn.com/vote2026/api/votecounting','https://udn.com/vote2026/api/votecounting_member','https://udn.com/vote2026/votecounting']}
 def json_shape(obj,depth=0):
  if depth>=6:return type(obj).__name__
  if isinstance(obj,dict):return {str(k):json_shape(v,depth+1) for k,v in list(obj.items())[:8]}
@@ -56,15 +56,16 @@ def inspect_public(sid):
    item={'url':u,'bytes':len(b),'status':'reachable'}
    try:
     j=json.loads(b);item['json_shape']=list(j)[:20] if isinstance(j,dict) else ('array:'+str(len(j)) if isinstance(j,list) else type(j).__name__);item['sample']=json_shape(j)
+    if sid=='voco' and 'voco-election-data.php' in u:item['payload_head']=b[:11000]
    except ValueError:
     if sid=='ebc' and 'vote2026.json' in u:item['raw_sample']=b[:4500];item['raw_tail']=b[-500:]
     parser=Assets();parser.feed(b)
     if sid in ('ltn','udn','voco','rti') and parser.script_data:item['script_data']=parser.script_data[:12]
-    if sid in ('udn','voco','rti','knews','cti','gvm'):
+    if sid in ('udn','voco','rti','knews','cti','gvm','cna'):
      item['data_hints']=[line.strip()[:500] for line in b.splitlines() if re.search(r'(?i)(?:data-(?:api|url|endpoint)|\.json|vote2026.*(?:api|result|data))',line)][:18]
-    if sid in ('voco','rti','knews','cti','gvm'):
+    if sid in ('voco','rti','knews','cti','gvm','cna'):
      item['inline_requests']=[b[max(0,m.start()-220):m.end()+420] for m in re.finditer(r'(?i)\bfetch\s*\(|\bgetJSON\s*\(|(?:const|let|var)\s+(?:API|DATA_URL|API_BASE|FEED_URL|ENDPOINT)\b|data-(?:api|url|endpoint)\s*=',b)][:12]
-     if sid in ('knews','gvm'):
+     if sid in ('knews','gvm','cna'):
       item['page_frames']=[{'url':v} for v in parser.urls if 'election' in v.lower() or 'vote' in v.lower()][:15]
     for v in parser.urls:
      try:
@@ -99,7 +100,7 @@ def inspect_public(sid):
      for base in (LANDING[sid],u):
       v=urljoin(base,raw)
       if allowed(sid,v) and not urlsplit(v).fragment:links.add(v)
-   if sid in ('rti','cti','voco'):
+   if sid in ('rti','cti','voco','cna'):
     item['request_context']=[b[max(0,m.start()-150):m.end()+350] for m in re.finditer(r'(?i)\bfetch\s*\(|\$fetch\s*\(|useFetch\s*\(|\.json\b|https?://[^"''\s]+(?:api|vote|result)|(?:API_BASE|DATA_URL|FEED_URL)',b)][:18]
     if sid=='rti' and re.search(r'/results(?:-council)?\.',urlsplit(u).path):
      item['script_head']=b[:6000]
