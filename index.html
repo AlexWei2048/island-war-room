@@ -1298,17 +1298,17 @@ window.addEventListener('pointermove',e=>{if(!trendDrag||trendDrag.scope!==trend
 window.addEventListener('pointerup',()=>{trendDrag=null});window.addEventListener('pointercancel',()=>{trendDrag=null});
 let lastRenderedSources='',failureCount=0,rosterReady=false,refreshPaused=false,sharedViewRestored=false;
 $('pauseRefresh').onclick=()=>{refreshPaused=!refreshPaused;$('pauseRefresh').setAttribute('aria-pressed',String(refreshPaused));$('pauseRefresh').textContent=refreshPaused?'继续刷新':'暂停刷新';if(!refreshPaused){next=0;refresh()}};
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!refreshPaused){next=0;refresh()}else if(document.hidden)next=Math.max(next,60)});
+document.addEventListener('visibilitychange',()=>{if(state.phase!=='archive'&&!document.hidden&&!refreshPaused){next=0;refresh()}else if(document.hidden)next=Math.max(next,60)});
 async function timedFetch(url,ms,options={}){const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),ms);try{const r=await fetch(url,{...options,signal:ctrl.signal});if(!r.ok)throw Error('HTTP '+r.status);return await r.json()}finally{clearTimeout(timer)}}
 async function refresh(){
  if(busy||!rosterReady)return;busy=true;
  try{
   const fresh=await timedFetch('/api/latest',12000,{cache:'no-store'});if(!fresh.sources||!fresh.sources.cec)throw Error('schema');const signature=JSON.stringify([fresh.sources,fresh.coverage_audit,fresh.phase,fresh.backup]);
-  captureVoteChanges(state,fresh);state=fresh;if(!sharedViewRestored){sharedViewRestored=true;restoreSharedView()}failureCount=0;$('connection').textContent='服务已连接';$('connection').className='green';
+  captureVoteChanges(state,fresh);state=fresh;$('pauseRefresh').hidden=state.phase==='archive';if(!sharedViewRestored){sharedViewRestored=true;restoreSharedView()}failureCount=0;$('connection').textContent='服务已连接';$('connection').className='green';
   updateSourceOptions();
   if(signature!==lastRenderedSources){render();lastRenderedSources=signature}else if(mayorTownDetailActive())loadMayorTown();else if(allMayorTowns())loadAllMayorTowns();
  }catch(e){failureCount++;$('connection').textContent='连接异常 · 保留最后数据';$('connection').className='muted'}
- finally{busy=false;next=state.phase==='archive'?300:document.hidden?60:failureCount?Math.min(60,10*2**Math.min(3,failureCount-1)):10}
+ finally{busy=false;next=state.phase==='archive'?0:document.hidden?60:failureCount?Math.min(60,10*2**Math.min(3,failureCount-1)):10}
 }
 function readSharedView(search){
  const p=new URLSearchParams(search),cat=p.get('category'),c=p.get('city')||'',g=p.get('district')||'',src=p.get('source')||'',mode=p.get('mode'),level=p.get('level'),kind=p.get('kind');
@@ -1356,6 +1356,6 @@ function latestCsv(s,keys){
  return '\ufeff'+rows.map(row=>row.map(csvField).join(',')).join('\r\n')
 }
 $('exportLatest').onclick=()=>{const s=current(),keys=groupKeys(category);if(!keys.length)return;const blob=new Blob([latestCsv(s,keys)],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='岛屿战情室-2026-'+categoryLabel(category)+'-最新票数.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
-setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Taipei',hour12:false})+'（北京时间）';if(!busy&&!refreshPaused){next--;if(next<=0){next=state.phase==='archive'?300:document.hidden?60:10;refresh()}}$('next').textContent=busy?'刷新中':refreshPaused?'已暂停':state.phase==='archive'?'归档查询':next+'秒'},1000);
+setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('zh-CN',{timeZone:'Asia/Taipei',hour12:false})+'（北京时间）';if(state.phase!=='archive'&&!busy&&!refreshPaused){next--;if(next<=0){next=document.hidden?60:10;refresh()}}$('next').textContent=busy?'刷新中':state.phase==='archive'?'自动刷新已停止':refreshPaused?'已暂停':next+'秒'},1000);
 (async()=>{try{roster=await timedFetch('/api/roster',15000);if(!Array.isArray(roster)||!roster.length)throw Error('roster schema');for(const a of roster){a.party=partyKey(a.party);(groups[a.districtId]??=[]).push(a)}$('city').innerHTML='<option value="">全部县市</option>'+order.map(c=>'<option>'+esc(c)+'</option>').join('');rosterReady=true;await refresh()}catch(e){$('notice').textContent='候选人名单加载失败，请刷新重试。'}})();
 </script></body></html>
